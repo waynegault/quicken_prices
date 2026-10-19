@@ -26,6 +26,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(config.retries.max_retries, 3)
             self.assertEqual(Path(config.paths.base), Path(qp.__file__).resolve().parent)
             self.assertEqual(config.paths.quicken, "")
+            self.assertEqual(config.paths.quicken_data_file, "")
             self.assertTrue(config_path.is_file())
 
     def test_main_configures_logging_before_it_can_fail(self):
@@ -99,6 +100,87 @@ class ConfigurationTests(unittest.TestCase):
                 qp.load_configuration(str(config_path))
 
             detect_path.assert_not_called()
+
+    def test_load_configuration_resolves_the_quicken_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_file = Path(temp_dir) / "Home.QDF"
+            data_file.write_text("", encoding="utf-8")
+            config_path = Path(temp_dir) / "configuration.yaml"
+            config_path.write_text(
+                "tickers:\n  - TEST\npaths:\n"
+                f"  quicken_data_file: '{data_file}'\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(qp, "validate_quicken_path", return_value=None):
+                config = qp.load_configuration(str(config_path))
+
+        self.assertEqual(Path(config.paths.quicken_data_file), data_file.resolve())
+
+    def test_load_configuration_resolves_a_relative_data_file_against_base(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_file = Path(temp_dir) / "Home.QDF"
+            data_file.write_text("", encoding="utf-8")
+            config_path = Path(temp_dir) / "configuration.yaml"
+            config_path.write_text(
+                "tickers:\n  - TEST\npaths:\n"
+                f"  base: '{temp_dir}'\n  quicken_data_file: Home.QDF\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(qp, "validate_quicken_path", return_value=None):
+                config = qp.load_configuration(str(config_path))
+
+        self.assertEqual(Path(config.paths.quicken_data_file), data_file.resolve())
+
+    def test_load_configuration_rejects_a_missing_quicken_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "configuration.yaml"
+            config_path.write_text(
+                "tickers:\n  - TEST\npaths:\n"
+                f"  quicken_data_file: '{Path(temp_dir) / 'missing.QDF'}'\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(
+                FileNotFoundError, "Quicken data file was not found"
+            ):
+                qp.load_configuration(str(config_path))
+
+    def test_load_configuration_rejects_a_non_qdf_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wrong_file = Path(temp_dir) / "prices.csv"
+            wrong_file.write_text("", encoding="utf-8")
+            config_path = Path(temp_dir) / "configuration.yaml"
+            config_path.write_text(
+                "tickers:\n  - TEST\npaths:\n"
+                f"  quicken_data_file: '{wrong_file}'\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "must be a .qdf file"):
+                qp.load_configuration(str(config_path))
+
+    def test_load_configuration_warns_about_a_cloud_synced_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            synced_dir = Path(temp_dir) / "OneDrive" / "Finance"
+            synced_dir.mkdir(parents=True)
+            data_file = synced_dir / "Home.QDF"
+            data_file.write_text("", encoding="utf-8")
+            config_path = Path(temp_dir) / "configuration.yaml"
+            config_path.write_text(
+                "tickers:\n  - TEST\npaths:\n"
+                f"  quicken_data_file: '{data_file}'\n",
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(qp, "validate_quicken_path", return_value=None),
+                self.assertLogs(level="WARNING") as captured,
+            ):
+                qp.load_configuration(str(config_path))
+
+        self.assertIn("OneDrive-synced", "\n".join(captured.output))
 
     def test_settings_reject_ticker_path_separators(self):
         with self.assertRaises(ValidationError):

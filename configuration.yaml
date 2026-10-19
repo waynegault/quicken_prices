@@ -52,9 +52,12 @@ log_file:
 
 # Application Paths - data files, logs, cache and quicken executable
 paths:
-  data_file: data.csv 
-  log_file: prices.log 
-  cache: cache 
+  data_file: data.csv
+  log_file: prices.log
+  cache: cache
+  # The portfolio prices are imported into. Passed to Quicken on launch, and the
+  # run refuses to import when Quicken already has a different data file open.
+  quicken_data_file: 'C:\Users\wayne\OneDrive\Documents\Home\Finance\Quicken\Home.QDF'
 
 
 # Cache Settings

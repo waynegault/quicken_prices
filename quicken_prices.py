@@ -52,6 +52,48 @@ except ModuleNotFoundError as missing:
     raise SystemExit(2) from missing
 
 
+def resolve_quicken_data_file(settings: AppSettings) -> str:
+    """Resolve and validate the Quicken data file named in configuration.
+
+    An empty value is accepted so a machine without Quicken can still write the
+    CSV; the GUI import refuses to run in that case rather than importing into
+    whichever data file Quicken happens to have open.
+    """
+    configured = settings.paths.quicken_data_file
+    if not configured:
+        logging.warning(
+            "paths.quicken_data_file is not set. Quicken GUI import will be "
+            "skipped: without it the script would import into whichever data "
+            "file Quicken opens."
+        )
+        return ""
+
+    expanded = Path(os.path.expanduser(os.path.expandvars(configured)))
+    if not expanded.is_absolute():
+        expanded = Path(settings.paths.base) / expanded
+
+    data_file = expanded.resolve()
+    if data_file.suffix.casefold() != ".qdf":
+        raise ValueError(
+            f"Configured Quicken data file must be a .qdf file: {data_file}"
+        )
+    if not data_file.is_file():
+        raise FileNotFoundError(
+            f"Configured Quicken data file was not found: {data_file}"
+        )
+
+    if any(
+        part.casefold() == "onedrive" or part.casefold().startswith("onedrive - ")
+        for part in data_file.parts
+    ):
+        logging.warning(
+            f"Quicken data file is inside a OneDrive-synced folder: {data_file}. "
+            "Quicken and OneDrive both write to it, so a sync conflict can corrupt "
+            "the file. A local folder is safer."
+        )
+    return str(data_file)
+
+
 def load_configuration(config_file: str = "configuration.yaml") -> AppSettings:
     """Load strict YAML settings, filling only model-defined defaults."""
     base_path = Path(__file__).resolve().parent
@@ -74,6 +116,10 @@ def load_configuration(config_file: str = "configuration.yaml") -> AppSettings:
         "base": raw_paths.get("base", str(base_path)),
     }
     settings = AppSettings.model_validate(user_config)
+
+    quicken_data_file = resolve_quicken_data_file(settings)
+    if quicken_data_file:
+        logging.info(f"Using Quicken data file: {quicken_data_file}")
 
     configured_quicken_path = settings.paths.quicken
     if configured_quicken_path:
@@ -102,7 +148,10 @@ def load_configuration(config_file: str = "configuration.yaml") -> AppSettings:
     resolved_settings = settings.model_copy(
         update={
             "paths": settings.paths.model_copy(
-                update={"quicken": quicken_path or ""}
+                update={
+                    "quicken": quicken_path or "",
+                    "quicken_data_file": quicken_data_file,
+                }
             )
         }
     )

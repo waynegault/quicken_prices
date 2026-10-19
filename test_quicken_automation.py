@@ -10,6 +10,17 @@ from settings import AppSettings
 
 
 class QuickenAutomationTests(unittest.TestCase):
+    def _config(self, temp_dir: str, data_file_name: str = "Home.QDF") -> AppSettings:
+        data_file = Path(temp_dir) / data_file_name
+        data_file.write_text("", encoding="utf-8")
+        return AppSettings(
+            paths={
+                "base": temp_dir,
+                "quicken": __file__,
+                "quicken_data_file": str(data_file),
+            }
+        )
+
     def test_ensure_project_python_requires_the_repository_venv(self):
         missing = Path("absent-venv") / "Scripts" / "python.exe"
         with mock.patch.object(
@@ -86,8 +97,8 @@ class QuickenAutomationTests(unittest.TestCase):
                 quicken_automation.execute_import_sequence(config, session)
 
         open_app.assert_called_once_with(config, session)
-        navigate.assert_called_once_with()
-        open_dialog.assert_called_once_with()
+        navigate.assert_called_once_with(config)
+        open_dialog.assert_called_once_with(config)
         import_file.assert_not_called()
 
     def test_open_quicken_reports_a_missing_executable(self):
@@ -104,62 +115,175 @@ class QuickenAutomationTests(unittest.TestCase):
         self.assertIn("Quicken executable not found", captured.output[0])
 
     def test_open_quicken_reuses_an_already_running_session(self):
-        config = AppSettings(paths={"base": ".", "quicken": __file__})
-        session = quicken_automation.QuickenSession()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            session = quicken_automation.QuickenSession()
+            window = mock.Mock(title="Quicken XG 2004 - Home")
 
-        with (
-            mock.patch.object(
-                quicken_automation.gw, "getWindowsWithTitle", return_value=[mock.Mock()]
-            ),
-            mock.patch.object(
-                quicken_automation, "activate_window_by_title", return_value=True
-            ) as activate,
-            mock.patch.object(quicken_automation.subprocess, "Popen") as popen,
-            self.assertLogs(level="INFO") as captured,
-        ):
-            self.assertTrue(quicken_automation.open_quicken(config, session))
+            with (
+                mock.patch.object(
+                    quicken_automation.gw, "getWindowsWithTitle", return_value=[window]
+                ),
+                mock.patch.object(quicken_automation, "activate_window") as activate,
+                mock.patch.object(quicken_automation.subprocess, "Popen") as popen,
+                self.assertLogs(level="INFO") as captured,
+            ):
+                self.assertTrue(quicken_automation.open_quicken(config, session))
 
-        activate.assert_called_once_with(
-            quicken_automation.QUICKEN_MAIN_WINDOW_TITLE, timeout=1
-        )
+        activate.assert_called_once_with(window)
         popen.assert_not_called()
         # Nothing was launched here, so nothing here may close it.
         self.assertIsNone(session.process)
         self.assertIn("Quicken is already open", "\n".join(captured.output))
 
-    def test_open_quicken_forgets_a_process_that_exits_immediately(self):
+    def test_open_quicken_refuses_a_running_quicken_with_another_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            session = quicken_automation.QuickenSession()
+            window = mock.Mock(title="Quicken XG 2004 - Other")
+
+            with (
+                mock.patch.object(
+                    quicken_automation.gw, "getWindowsWithTitle", return_value=[window]
+                ),
+                mock.patch.object(quicken_automation, "activate_window") as activate,
+                mock.patch.object(quicken_automation.subprocess, "Popen") as popen,
+                self.assertLogs(level="ERROR") as captured,
+            ):
+                self.assertFalse(quicken_automation.open_quicken(config, session))
+
+        activate.assert_not_called()
+        popen.assert_not_called()
+        self.assertIsNone(session.process)
+        self.assertIn("different data file", "\n".join(captured.output))
+
+    def test_open_quicken_refuses_without_a_configured_data_file(self):
         config = AppSettings(paths={"base": ".", "quicken": __file__})
         session = quicken_automation.QuickenSession()
-        process = mock.Mock()
-        process.poll.return_value = 1
 
         with (
-            mock.patch.object(quicken_automation.gw, "getWindowsWithTitle", return_value=[]),
-            mock.patch.object(quicken_automation.subprocess, "Popen", return_value=process),
+            mock.patch.object(quicken_automation.gw, "getWindowsWithTitle") as windows,
+            mock.patch.object(quicken_automation.subprocess, "Popen") as popen,
             self.assertLogs(level="ERROR") as captured,
         ):
             self.assertFalse(quicken_automation.open_quicken(config, session))
+
+        windows.assert_not_called()
+        popen.assert_not_called()
+        self.assertIn("paths.quicken_data_file", captured.output[0])
+
+    def test_open_quicken_launches_the_configured_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            session = quicken_automation.QuickenSession()
+            process = mock.Mock()
+            process.poll.return_value = None
+            window = mock.Mock(title="Quicken XG 2004 - Home")
+
+            with (
+                mock.patch.object(
+                    quicken_automation.gw,
+                    "getWindowsWithTitle",
+                    side_effect=[[], [], [window]],
+                ),
+                mock.patch.object(
+                    quicken_automation.subprocess, "Popen", return_value=process
+                ) as popen,
+                mock.patch.object(quicken_automation, "activate_window") as activate,
+                self.assertLogs(level="INFO"),
+            ):
+                self.assertTrue(quicken_automation.open_quicken(config, session))
+
+        popen.assert_called_once_with(
+            [config.paths.quicken, config.paths.quicken_data_file], shell=False
+        )
+        activate.assert_called_once_with(window)
+        self.assertIs(session.process, process)
+
+    def test_open_quicken_reports_a_different_file_after_launch(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            session = quicken_automation.QuickenSession()
+            process = mock.Mock()
+            process.poll.return_value = None
+            window = mock.Mock(title="Quicken XG 2004 - Other")
+
+            with (
+                mock.patch.object(
+                    quicken_automation.gw,
+                    "getWindowsWithTitle",
+                    side_effect=[[], [], [window], [window]],
+                ),
+                mock.patch.object(
+                    quicken_automation.subprocess, "Popen", return_value=process
+                ),
+                mock.patch.object(quicken_automation.time, "sleep"),
+                mock.patch.object(quicken_automation.time, "time", side_effect=[0.0, 31.0]),
+                self.assertLogs(level="ERROR") as captured,
+            ):
+                self.assertFalse(quicken_automation.open_quicken(config, session))
+
+        # A Quicken that ignored the file argument is still ours to clean up.
+        self.assertIs(session.process, process)
+        self.assertIn("opened a different data file", captured.output[0])
+
+    def test_portfolio_window_title_follows_the_configured_data_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            renamed_paths = config.paths.model_copy(
+                update={"quicken_data_file": r"C:\Quicken\Wayne.QDF"}
+            )
+            renamed = config.model_copy(update={"paths": renamed_paths})
+
+        self.assertEqual(
+            quicken_automation.portfolio_window_title(config),
+            "Quicken XG 2004 - Home - [Investing Centre]",
+        )
+        self.assertEqual(
+            quicken_automation.portfolio_window_title(renamed),
+            "Quicken XG 2004 - Wayne - [Investing Centre]",
+        )
+
+    def test_open_quicken_forgets_a_process_that_exits_immediately(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            session = quicken_automation.QuickenSession()
+            process = mock.Mock()
+            process.poll.return_value = 1
+
+            with (
+                mock.patch.object(
+                    quicken_automation.gw, "getWindowsWithTitle", return_value=[]
+                ),
+                mock.patch.object(
+                    quicken_automation.subprocess, "Popen", return_value=process
+                ),
+                self.assertLogs(level="ERROR") as captured,
+            ):
+                self.assertFalse(quicken_automation.open_quicken(config, session))
 
         self.assertIsNone(session.process)
         self.assertIn("Failed to start Quicken process", captured.output[0])
 
     def test_open_quicken_keeps_ownership_when_the_window_never_appears(self):
-        config = AppSettings(paths={"base": ".", "quicken": __file__})
-        session = quicken_automation.QuickenSession()
-        process = mock.Mock()
-        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config(temp_dir)
+            session = quicken_automation.QuickenSession()
+            process = mock.Mock()
+            process.poll.return_value = None
 
-        with (
-            mock.patch.object(quicken_automation.gw, "getWindowsWithTitle", return_value=[]),
-            mock.patch.object(quicken_automation.subprocess, "Popen", return_value=process),
-            mock.patch.object(
-                quicken_automation, "activate_window_by_title", return_value=False
-            ),
-            mock.patch.object(quicken_automation.time, "sleep"),
-            mock.patch.object(quicken_automation.time, "time", side_effect=[0.0, 31.0]),
-            self.assertLogs(level="ERROR") as captured,
-        ):
-            self.assertFalse(quicken_automation.open_quicken(config, session))
+            with (
+                mock.patch.object(
+                    quicken_automation.gw, "getWindowsWithTitle", return_value=[]
+                ),
+                mock.patch.object(
+                    quicken_automation.subprocess, "Popen", return_value=process
+                ),
+                mock.patch.object(quicken_automation.time, "sleep"),
+                mock.patch.object(quicken_automation.time, "time", side_effect=[0.0, 31.0]),
+                self.assertLogs(level="ERROR") as captured,
+            ):
+                self.assertFalse(quicken_automation.open_quicken(config, session))
 
         # A half-started Quicken is still ours to clean up.
         self.assertIs(session.process, process)

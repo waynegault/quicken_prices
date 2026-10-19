@@ -60,6 +60,21 @@ path is an error; it is not silently replaced by auto-detection. Without
 elevation, the script still writes the CSV and prints manual import steps.
 Failures during an attempted GUI import are reported as failures.
 
+`paths.quicken_data_file` names the portfolio the prices are imported into. It
+is passed to Quicken on the command line, because Quicken otherwise reopens
+whichever data file it used last. The path is expanded (`%VARS%` and `~`), may be
+relative to `paths.base`, must name an existing `.qdf` file, and is an error if it
+does not. A configured file inside a OneDrive-synced folder is accepted but
+logged as a warning: Quicken and OneDrive both write the data file, so a sync
+conflict can corrupt it. When the setting is omitted the CSV is still written,
+but GUI import is skipped rather than importing into an unknown file.
+
+A Quicken that is already running is reused only when its window title names the
+configured data file. If it has a different file open, the run stops with
+"Quicken is already open with a different data file" instead of writing prices
+into the wrong portfolio. The portfolio view title is derived from the configured
+file, so every GUI step is scoped to it.
+
 ## Configuration
 
 Edit `configuration.yaml` to set ticker symbols, home currency, collection
@@ -75,6 +90,7 @@ paths:
   data_file: data.csv
   log_file: prices.log
   cache: cache
+  quicken_data_file: 'C:\Users\you\Documents\Quicken\Home.QDF'
 ```
 
 The checked-in configuration contains actual ticker symbols. Tickers are sent
@@ -160,17 +176,21 @@ are mocked there. Run this by hand after changing `quicken_automation.py`,
 elevation handling, or the CSV output format.
 
 **Before starting:** Quicken installed with its portfolio already set up; the
-repository `.venv` present; `configuration.yaml` holding your own tickers; and
-nothing else touching the mouse or keyboard while an import runs.
+repository `.venv` present; `configuration.yaml` holding your own tickers and a
+`paths.quicken_data_file` naming that portfolio; and nothing else touching the
+mouse or keyboard while an import runs.
 
 | # | Do this | Expect |
 | --- | --- | --- |
 | 1 | Close Quicken, run `quicken_prices.bat`, accept the UAC prompt | "Successfully launched elevated process in a new window", then Quicken opens, the portfolio view is reached, and the run logs "Successfully imported ..." |
 | 2 | Watch the run | The import dialog title is `Import Price Data`, and the confirmation appears in the portfolio window |
-| 3 | Leave Quicken open, run the script again | "Quicken is already open." — and afterwards Quicken is **still open**: only a process this script launched gets closed |
+| 3 | Leave Quicken open, run the script again | "Quicken is already open with ..." — and afterwards Quicken is **still open**: only a process this script launched gets closed |
 | 4 | Run again and decline the UAC prompt | The run continues without elevation, logs "Quicken GUI automation requires elevation; CSV export is ready.", prints the manual import steps, and leaves `data.csv` ready |
 | 5 | Point `paths.quicken` at a path that does not exist, then run | "Quicken executable not found" and a non-zero exit — the script must not imply it imported anything |
 | 6 | Quit Quicken mid-import, then run again | "Quicken window did not appear within the expected time" and a non-zero exit |
+| 7 | Open a *different* `.qdf` in Quicken, then run | "Quicken is already open with a different data file" and a non-zero exit; that portfolio is untouched |
+| 8 | Point `paths.quicken_data_file` at a path that does not exist, then run | "Configured Quicken data file was not found" and a non-zero exit |
+| 9 | Point `paths.quicken_data_file` at a `.csv`, then run | "Configured Quicken data file must be a .qdf file" and a non-zero exit |
 
 **Cleanup:** an interrupted run can leave Quicken open with a modal import
 dialog. Close Quicken by hand — the script terminates only the process it

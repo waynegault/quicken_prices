@@ -43,6 +43,7 @@ class PathSettings(StrictModel):
     cache: str = "cache"
     base: str
     quicken: str = ""
+    quicken_data_file: str = ""
 
     @field_validator("data_file", "log_file", "cache", "base")
     @classmethod

@@ -23,7 +23,8 @@ from settings import AppSettings
 
 QUICKEN_SESSION_STARTED = False
 QUICKEN_MAIN_WINDOW_TITLE = "Quicken XG 2004"
-QUICKEN_PORTFOLIO_WINDOW_TITLE = "Quicken XG 2004 - Home - [Investing Centre]"
+QUICKEN_PRODUCT_NAME = QUICKEN_MAIN_WINDOW_TITLE
+QUICKEN_PORTFOLIO_VIEW = "Investing Centre"
 QUICKEN_IMPORT_DIALOG_TITLE = "Import Price Data"
 
 
@@ -189,6 +190,7 @@ def import_data_file(config: AppSettings) -> bool:
         output_file_name = config.paths.data_file
         base_path = config.paths.base
         filename = str(Path(base_path) / output_file_name)
+        portfolio_title = portfolio_window_title(config)
 
         if not activate_window_by_title(QUICKEN_IMPORT_DIALOG_TITLE, timeout=5):
             logging.error("Import Price Data dialog is not available for file entry.")
@@ -202,7 +204,7 @@ def import_data_file(config: AppSettings) -> bool:
         # Wait to get to the price import success dialogue
         start_time = time.time()
         while time.time() - start_time < 120:
-            if activate_window_by_title(QUICKEN_PORTFOLIO_WINDOW_TITLE, timeout=0.5):
+            if activate_window_by_title(portfolio_title, timeout=0.5):
                 time.sleep(2)
                 pyautogui.press("enter")
                 logging.info(
@@ -220,10 +222,10 @@ def import_data_file(config: AppSettings) -> bool:
         logging.error(f"Failed to import data file: {e} ({type(e).__name__})")
         raise
 
-def open_import_dialog():
+def open_import_dialog(config: AppSettings):
 
     try:
-        if not activate_window_by_title(QUICKEN_PORTFOLIO_WINDOW_TITLE, timeout=5):
+        if not activate_window_by_title(portfolio_window_title(config), timeout=5):
             logging.error("Quicken portfolio window is not active for opening import dialog.")
             return False
 
@@ -245,7 +247,7 @@ def open_import_dialog():
         logging.debug("Full traceback:\n%s", traceback.format_exc())
         return False
 
-def navigate_to_portfolio():
+def navigate_to_portfolio(config: AppSettings):
 
     try:
         if not activate_window_by_title(QUICKEN_MAIN_WINDOW_TITLE, timeout=5):
@@ -255,9 +257,10 @@ def navigate_to_portfolio():
         pyautogui.hotkey("ctrl", "u")
 
         # Wait to get to the investing portfolio page
+        portfolio_title = portfolio_window_title(config)
         start_time = time.time()
         while time.time() - start_time < 30:
-            if activate_window_by_title(QUICKEN_PORTFOLIO_WINDOW_TITLE, timeout=0.5):
+            if activate_window_by_title(portfolio_title, timeout=0.5):
                 time.sleep(0.5)
                 return True
             time.sleep(0.5)
@@ -271,21 +274,45 @@ def navigate_to_portfolio():
         return False
 
 def open_quicken(config: AppSettings, session: QuickenSession) -> bool:
-    """Open Quicken and record ownership only for a process launched here."""
+    """Open the configured data file and record ownership of a launched process.
+
+    Quicken remembers the data file it opened last, so the configured file is
+    passed on the command line. A Quicken that is already running is reused only
+    when its window title names the same file: importing into whichever file
+    happens to be open would write prices into a different portfolio.
+    """
     quicken_path = config.paths.quicken
+    data_file = config.paths.quicken_data_file
     try:
         if not quicken_path or not Path(quicken_path).is_file():
             logging.error(f"Quicken executable not found: {quicken_path}")
             return False
 
-        windows = gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE)
-        if windows:
-            activate_window_by_title(QUICKEN_MAIN_WINDOW_TITLE, timeout=1)
-            logging.info("Quicken is already open.")
+        if not data_file or not Path(data_file).is_file():
+            logging.error(
+                "Quicken data file is not configured or was not found: "
+                f"{data_file or '<unset>'}. Set paths.quicken_data_file in "
+                "configuration.yaml; refusing to import into an unknown file."
+            )
+            return False
+
+        running = quicken_windows_for_data_file(data_file)
+        if running:
+            activate_window(running[0])
+            logging.info(f"Quicken is already open with {format_path(data_file)}.")
             return True
 
-        logging.info("Launching Quicken...")
-        session.process = subprocess.Popen([quicken_path], shell=False)
+        other_windows = gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE)
+        if other_windows:
+            logging.error(
+                "Quicken is already open with a different data file: "
+                f"{getattr(other_windows[0], 'title', '')!r}. Close it and run "
+                f"again so {format_path(data_file)} can be opened."
+            )
+            return False
+
+        logging.info(f"Launching Quicken with {format_path(data_file)}...")
+        session.process = subprocess.Popen([quicken_path, data_file], shell=False)
         if session.process.poll() is not None:
             logging.error("Failed to start Quicken process.")
             session.process = None
@@ -293,12 +320,20 @@ def open_quicken(config: AppSettings, session: QuickenSession) -> bool:
 
         start_time = time.time()
         while time.time() - start_time < 30:
-            if activate_window_by_title(QUICKEN_MAIN_WINDOW_TITLE, timeout=0.5):
+            windows = quicken_windows_for_data_file(data_file)
+            if windows:
+                activate_window(windows[0])
                 logging.info("Quicken window found.")
                 return True
             time.sleep(0.5)
 
-        logging.error("Quicken window did not appear within the expected time.")
+        if gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE):
+            logging.error(
+                "Quicken opened a different data file than the configured one. "
+                f"Expected a window naming {Path(data_file).name}."
+            )
+        else:
+            logging.error("Quicken window did not appear within the expected time.")
         return False
     except Exception as e:
         logging.error(f"An unexpected error occurred while opening Quicken: {e}")
@@ -309,6 +344,40 @@ def close_quicken(session: QuickenSession) -> bool:
     """Close only the Quicken process owned by the supplied session."""
     return session.close()
 
+def portfolio_window_title(config: AppSettings) -> str:
+    """Return Quicken's portfolio title, which names the open data file.
+
+    Quicken titles that view ``Quicken XG 2004 - <data file name> - [Investing
+    Centre]``, so binding the title to the configured file keeps every later
+    step inside the intended data file.
+    """
+    data_file_name = Path(config.paths.quicken_data_file).stem
+    return (
+        f"{QUICKEN_PRODUCT_NAME} - {data_file_name} - [{QUICKEN_PORTFOLIO_VIEW}]"
+    )
+
+def quicken_windows_for_data_file(data_file: str) -> list:
+    """Return Quicken windows whose title names the supplied data file."""
+    data_file_name = Path(data_file).stem.casefold()
+    return [
+        window
+        for window in gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE)
+        if data_file_name in (getattr(window, "title", "") or "").casefold()
+    ]
+
+def activate_window(window) -> bool:
+    """Bring one window handle to the foreground."""
+    try:
+        if getattr(window, "isMinimized", False):
+            window.restore()
+            time.sleep(0.2)
+        window.activate()
+        time.sleep(0.2)
+        return True
+    except Exception as e:
+        logging.debug(f"Could not activate '{getattr(window, 'title', '')}': {e}")
+        return False
+
 def activate_window_by_title(window_title: str, timeout: float = 5.0) -> bool:
     """
     Bring a window matching the supplied title to the foreground.
@@ -316,17 +385,8 @@ def activate_window_by_title(window_title: str, timeout: float = 5.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         windows = gw.getWindowsWithTitle(window_title)
-        if windows:
-            window = windows[0]
-            try:
-                if getattr(window, "isMinimized", False):
-                    window.restore()
-                    time.sleep(0.2)
-                window.activate()
-                time.sleep(0.2)
-                return True
-            except Exception as e:
-                logging.debug(f"Could not activate '{window_title}': {e}")
+        if windows and activate_window(windows[0]):
+            return True
         time.sleep(0.2)
     return False
 
@@ -340,8 +400,8 @@ def execute_import_sequence(config: AppSettings, session: QuickenSession) -> boo
 
     steps: list[tuple[str, Callable[[], bool]]] = [
         ("Opening Quicken", lambda: open_quicken(config, session)),
-        ("Navigating to Portfolio view", navigate_to_portfolio),
-        ("Opening import dialog", open_import_dialog),
+        ("Navigating to Portfolio view", lambda: navigate_to_portfolio(config)),
+        ("Opening import dialog", lambda: open_import_dialog(config)),
         ("Importing data file", lambda: import_data_file(config)),
     ]
 
@@ -382,11 +442,16 @@ def quicken_import(config: AppSettings) -> bool:
     if not is_elevated():
         file_path = Path(config.paths.base) / config.paths.data_file
         short_csv_path = format_path(file_path)
+        target = (
+            f" into {format_path(config.paths.quicken_data_file)}"
+            if config.paths.quicken_data_file
+            else ""
+        )
         logging.warning("Quicken GUI automation requires elevation; CSV export is ready.")
         logging.info("To import manually:")
         logging.info("1. Close this window.")
         logging.info("2. Click the Quicken 'Update Prices' shortcut.")
-        logging.info(f"3. If needed, import {short_csv_path} manually.")
+        logging.info(f"3. If needed, import {short_csv_path}{target} manually.")
         return False
 
     session = QuickenSession()
