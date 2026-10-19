@@ -35,6 +35,16 @@ all technical debt has been eliminated.
 - **Explicit Quicken path silently falling back** — an invalid configured
   executable now fails instead of being replaced by auto-detection.
   (`0125729`)
+- **GUI import targeted whichever data file Quicken opened last** — Quicken
+  reopens its last-used data file, so the import could write prices into a
+  different portfolio. `paths.quicken_data_file` names the file, is expanded,
+  resolved against `paths.base`, rejected unless it is an existing `.qdf`, and
+  passed to Quicken on the command line. A running Quicken is reused only when
+  its window title names that file; otherwise the run stops instead of
+  importing into an unknown file. The portfolio view title is derived from the
+  configured file, so navigation, the import dialog, and the confirmation are
+  all scoped to it. A file inside a OneDrive-synced folder is accepted with a
+  warning, because Quicken and OneDrive both write it. (`e6fb452`)
 - **Historical window and FX context errors** — results are constrained to
   the requested window, one prior FX row is retained for conversion, and a
   current quote is not added when the requested end date is in the past.
@@ -269,3 +279,7 @@ all technical debt has been eliminated.
   passed under both runners, Ruff clean.
 - Test setup declared once and the IDE's invocation emulated in CI — `fbf8d0a`;
   CI green in 1m12s across unittest, pytest, and pytest under a lowercased drive.
+- Quicken GUI import pinned to the configured data file — `e6fb452`; 93 tests
+  passed under both runners, Ruff and compileall clean. The tracked configuration
+  now names `Home.QDF`; the README smoke procedure gained the wrong-file and
+  invalid-data-file cases.
