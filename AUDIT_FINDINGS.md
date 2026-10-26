@@ -45,6 +45,16 @@ all technical debt has been eliminated.
   configured file, so navigation, the import dialog, and the confirmation are
   all scoped to it. A file inside a OneDrive-synced folder is accepted with a
   warning, because Quicken and OneDrive both write it. (`e6fb452`)
+- **Exchange-local dates were stored a day early east of UTC** — the provider
+  stamps a daily bar at local midnight, so converting that instant to UTC before
+  taking the day moved every bar east of UTC — London, Tel Aviv, and the FX
+  pairs — onto the previous calendar day. A Monday session sat under a Sunday
+  date, and the next download, which starts the day after the cached last day,
+  returned a bar that shifted back onto it: the visible symptom was one
+  "Discarded 1 invalid or duplicate cache rows" per such ticker. Dates are now
+  the provider's local calendar date, a DST change keeps each bar on its own
+  date, and `cache/.format-version` (2) discards and refetches the misdated
+  caches rather than merging them with corrected rows. (`bd9ce0f`)
 - **Historical window and FX context errors** — results are constrained to
   the requested window, one prior FX row is retained for conversion, and a
   current quote is not added when the requested end date is in the past.
@@ -283,3 +293,9 @@ all technical debt has been eliminated.
   passed under both runners, Ruff and compileall clean. The tracked configuration
   now names `Home.QDF`; the README smoke procedure gained the wrong-file and
   invalid-data-file cases.
+- Exchange-local trading dates and a cache format version — `bd9ce0f`; 99 tests
+  passed under both runners, Ruff and compileall clean. Reproduced against the
+  live provider: the 19/10 ELIX.L bar was stored as 18/10 and now stores as
+  19/10, and a second run reads it back with no discard warning. The cache that
+  the old rule wrote is discarded on the next run, so that run refetches every
+  ticker.
