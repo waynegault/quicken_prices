@@ -41,6 +41,60 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(loaded), 2)
         self.assertEqual(set(loaded.columns), set(storage.CACHE_COLUMNS))
 
+    def test_prepare_cache_discards_files_from_an_older_format(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir)
+            (cache_dir / "TEST.csv").write_text(
+                "Ticker,Old Price,Date\n", encoding="utf-8"
+            )
+            (cache_dir / "notes.txt").write_text("keep", encoding="utf-8")
+
+            with self.assertLogs(level="WARNING") as captured:
+                storage.prepare_cache(temp_dir)
+
+            self.assertFalse((cache_dir / "TEST.csv").exists())
+            self.assertTrue((cache_dir / "notes.txt").exists())
+            self.assertEqual(
+                (cache_dir / storage.CACHE_FORMAT_FILE)
+                .read_text(encoding="utf-8")
+                .strip(),
+                str(storage.CACHE_FORMAT_VERSION),
+            )
+            self.assertIn("discarded 1 cache file", "\n".join(captured.output))
+
+            (cache_dir / "TEST.csv").write_text(
+                "Ticker,Old Price,Date\n", encoding="utf-8"
+            )
+            storage.prepare_cache(temp_dir)
+            self.assertTrue((cache_dir / "TEST.csv").exists())
+
+    def test_prepare_cache_leaves_a_missing_directory_absent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir) / "cache"
+
+            storage.prepare_cache(str(cache_dir))
+
+            self.assertFalse(cache_dir.exists())
+
+    def test_save_cache_records_the_format_version(self):
+        sample = pd.DataFrame(
+            [
+                {
+                    "Ticker": "TEST",
+                    "Old Price": 1.23,
+                    "Date": pd.Timestamp("2026-01-01", tz="UTC"),
+                }
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            storage.save_cache("TEST", sample, temp_dir)
+            version = (Path(temp_dir) / storage.CACHE_FORMAT_FILE).read_text(
+                encoding="utf-8"
+            )
+
+        self.assertEqual(version.strip(), str(storage.CACHE_FORMAT_VERSION))
+
     def test_cache_load_rejects_empty_or_invalid_files(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             cache_file = Path(temp_dir) / "TEST.csv"
@@ -183,7 +237,10 @@ class StorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             storage.save_cache("TEST", sample, temp_dir)
 
-            self.assertEqual([entry.name for entry in Path(temp_dir).iterdir()], ["TEST.csv"])
+            self.assertEqual(
+                sorted(entry.name for entry in Path(temp_dir).iterdir()),
+                [storage.CACHE_FORMAT_FILE, "TEST.csv"],
+            )
 
     def test_save_to_csv_is_repeatable_and_surfaces_write_errors(self):
         data = pd.DataFrame(

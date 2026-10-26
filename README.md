@@ -102,6 +102,13 @@ as potentially sensitive when sharing the repository.
 - Per-ticker cache entries are schema-checked CSV files in `cache/`; writes
   replace atomically. Expiry cleanup only removes CSV caches. Legacy pickle
   caches are intentionally not read.
+- A daily bar is stored under its exchange's local trading date. The provider
+  stamps bars at local midnight, so each timestamp is reduced to a calendar date
+  in the provider's own timezone before it is labelled UTC. Converting to UTC
+  first put every exchange east of UTC — London, Tel Aviv, and the FX pairs —
+  one day early. `cache/.format-version` records the rule; a cache written under
+  the old one is discarded and refetched instead of being merged with corrected
+  rows.
 - Cache results are limited to the requested date range. FX data retains one
   prior rate as conversion context.
 - FX conversion looks the rate up as `<CURRENCY><HOME>=X` — home-currency units

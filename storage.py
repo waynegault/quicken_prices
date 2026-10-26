@@ -13,12 +13,58 @@ from settings import AppSettings, TickerSymbol
 
 SECONDS_IN_A_DAY = 86400
 CACHE_COLUMNS = ("Ticker", "Old Price", "Date")
+# Version 2 stores each bar's exchange-local trading date. Version 1 stored the
+# UTC day of a local-midnight timestamp, which is one day early east of UTC, and
+# that cannot be repaired from the file alone.
+CACHE_FORMAT_VERSION = 2
+CACHE_FORMAT_FILE = ".format-version"
 TICKER_SYMBOL_ADAPTER = TypeAdapter(TickerSymbol)
 
 
 def _cache_file(ticker: str, cache_dir: str) -> Path:
     validated_ticker = TICKER_SYMBOL_ADAPTER.validate_python(ticker, strict=True)
     return Path(cache_dir) / f"{validated_ticker.upper()}.csv"
+
+
+def _record_cache_version(cache_dir: Path) -> None:
+    version_file = cache_dir / CACHE_FORMAT_FILE
+    try:
+        stored_version = version_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        stored_version = ""
+    if stored_version != str(CACHE_FORMAT_VERSION):
+        version_file.write_text(f"{CACHE_FORMAT_VERSION}\n", encoding="utf-8")
+
+
+def prepare_cache(cache_dir: str) -> None:
+    """Discard cache files written under an older date rule.
+
+    The dates in a stale cache are wrong for every exchange east of UTC and
+    cannot be corrected without the provider's timezone, so the files are
+    dropped and refetched instead of being merged with correctly dated rows.
+    """
+    directory = Path(cache_dir)
+    if not directory.is_dir():
+        return
+
+    version_file = directory / CACHE_FORMAT_FILE
+    try:
+        stored_version = version_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        stored_version = ""
+    if stored_version == str(CACHE_FORMAT_VERSION):
+        return
+
+    stale_files = sorted(directory.glob("*.csv"))
+    for entry in stale_files:
+        entry.unlink()
+    _record_cache_version(directory)
+    if stale_files:
+        logging.warning(
+            f"Cache format version {CACHE_FORMAT_VERSION} is in use; discarded "
+            f"{len(stale_files)} {pluralise('cache file', len(stale_files))} so "
+            "prices are refetched with exchange-local trading dates."
+        )
 
 
 def normalize_cache_data(ticker: str, data: pd.DataFrame) -> pd.DataFrame:
@@ -125,6 +171,7 @@ def save_cache(ticker: str, data: pd.DataFrame, cache_dir: str) -> None:
     if cache_data.empty:
         raise ValueError(f"Cannot save an empty cache for {ticker}.")
     write_csv_atomically(cache_data, cache_file, index=False, header=True)
+    _record_cache_version(cache_file.parent)
 
     logging.info(
         f"{ticker}: Cache saved from {cache_data['Date'].min().strftime('%d/%m/%Y')} "

@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import pandas as pd
@@ -247,40 +248,44 @@ class MarketDataTests(unittest.TestCase):
         )
 
         retry_settings = AppSettings(paths={"base": "."}).retries
-        with mock.patch.object(
-            market_data,
-            "fetch_ticker_data",
-            side_effect=RuntimeError("cache read failed"),
-        ) as fetch:
-            with self.assertRaisesRegex(RuntimeError, "cache read failed"):
-                market_data.fetch_historical_data(
-                    [ticker_info],
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.object(
+                market_data,
+                "fetch_ticker_data",
+                side_effect=RuntimeError("cache read failed"),
+            ) as fetch:
+                with self.assertRaisesRegex(RuntimeError, "cache read failed"):
+                    market_data.fetch_historical_data(
+                        [ticker_info],
+                        pd.Timestamp("2026-01-01", tz="UTC"),
+                        pd.Timestamp("2026-01-03", tz="UTC"),
+                        temp_dir,
+                        retry_settings=retry_settings,
+                    )
+            self.assertEqual(fetch.call_count, 1)
+            call_args = fetch.call_args.args
+            self.assertEqual(
+                call_args[:3],
+                (
+                    "TEST",
                     pd.Timestamp("2026-01-01", tz="UTC"),
                     pd.Timestamp("2026-01-03", tz="UTC"),
-                    "cache",
-                    retry_settings=retry_settings,
-                )
-        self.assertEqual(fetch.call_count, 1)
-        call_args = fetch.call_args.args
-        self.assertEqual(
-            call_args[:3],
-            (
-                "TEST",
-                pd.Timestamp("2026-01-01", tz="UTC"),
-                pd.Timestamp("2026-01-03", tz="UTC"),
-            ),
-        )
-        self.assertTrue(pd.isna(call_args[3]))
-        self.assertEqual(call_args[4:], ("cache", retry_settings))
+                ),
+            )
+            self.assertTrue(pd.isna(call_args[3]))
+            self.assertEqual(call_args[4:], (temp_dir, retry_settings))
 
     def test_fetch_historical_data_requires_timezone_aware_bounds(self):
-        with self.assertRaisesRegex(ValueError, "start_date must include a timezone"):
-            market_data.fetch_historical_data(
-                [],
-                pd.Timestamp("2026-01-01"),
-                pd.Timestamp("2026-01-03", tz="UTC"),
-                "cache",
-            )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(
+                ValueError, "start_date must include a timezone"
+            ):
+                market_data.fetch_historical_data(
+                    [],
+                    pd.Timestamp("2026-01-01"),
+                    pd.Timestamp("2026-01-03", tz="UTC"),
+                    temp_dir,
+                )
 
     def test_download_data_propagates_provider_failures(self):
         ticker = mock.Mock()
@@ -420,6 +425,107 @@ class MarketDataTests(unittest.TestCase):
 
         self.assertEqual(tuple(result.columns), storage.CACHE_COLUMNS)
         self.assertEqual(result["Old Price"].tolist(), [12.5])
+
+    def test_download_data_keeps_the_exchange_local_trading_date(self):
+        ticker = mock.Mock()
+        ticker.history.return_value = pd.DataFrame(
+            {"Close": [510.0, 489.0]},
+            index=pd.DatetimeIndex(
+                [
+                    pd.Timestamp("2026-10-19 00:00", tz="Europe/London"),
+                    pd.Timestamp("2026-10-20 00:00", tz="Europe/London"),
+                ],
+                name="Date",
+            ),
+        )
+
+        with mock.patch.object(market_data.yf, "Ticker", return_value=ticker):
+            result = market_data.download_data(
+                "ELIX.L",
+                pd.Timestamp("2026-10-19", tz="UTC"),
+                pd.Timestamp("2026-10-20", tz="UTC"),
+            )
+
+        # The 19/10 bar is stamped 00:00 BST, which is 23:00 UTC on 18/10.
+        # Converting to UTC first labelled it a day early.
+        self.assertEqual(
+            result["Date"].tolist(),
+            [
+                pd.Timestamp("2026-10-19", tz="UTC"),
+                pd.Timestamp("2026-10-20", tz="UTC"),
+            ],
+        )
+
+    def test_download_data_keeps_dates_across_a_dst_change_and_west_of_utc(self):
+        london = mock.Mock()
+        london.history.return_value = pd.DataFrame(
+            {"Close": [484.0, 500.0]},
+            index=pd.DatetimeIndex(
+                [
+                    pd.Timestamp("2026-10-23 00:00", tz="Europe/London"),
+                    pd.Timestamp("2026-10-26 00:00", tz="Europe/London"),
+                ],
+                name="Date",
+            ),
+        )
+        new_york = mock.Mock()
+        new_york.history.return_value = pd.DataFrame(
+            {"Close": [424.94]},
+            index=pd.DatetimeIndex(
+                [pd.Timestamp("2026-10-19 00:00", tz="America/New_York")],
+                name="Date",
+            ),
+        )
+
+        with mock.patch.object(
+            market_data.yf, "Ticker", side_effect=[london, new_york]
+        ):
+            london_dates = market_data.download_data(
+                "ELIX.L",
+                pd.Timestamp("2026-10-23", tz="UTC"),
+                pd.Timestamp("2026-10-26", tz="UTC"),
+            )["Date"]
+            new_york_dates = market_data.download_data(
+                "AMGN",
+                pd.Timestamp("2026-10-19", tz="UTC"),
+                pd.Timestamp("2026-10-19", tz="UTC"),
+            )["Date"]
+
+        self.assertEqual(
+            london_dates.tolist(),
+            [
+                pd.Timestamp("2026-10-23", tz="UTC"),
+                pd.Timestamp("2026-10-26", tz="UTC"),
+            ],
+        )
+        self.assertEqual(
+            new_york_dates.tolist(), [pd.Timestamp("2026-10-19", tz="UTC")]
+        )
+
+    def test_fetch_historical_data_discards_caches_from_an_older_format(self):
+        ticker_info = TickerMetadata(
+            ticker="TEST",
+            earliest_date=None,
+            instrument_type="EQUITY",
+            currency="USD",
+            current_price=float("nan"),
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            stale_cache = Path(temp_dir) / "TEST.csv"
+            stale_cache.write_text("Ticker,Old Price,Date\n", encoding="utf-8")
+            with mock.patch.object(
+                market_data, "_fetch_ticker_history", return_value=None
+            ):
+                market_data.fetch_historical_data(
+                    [ticker_info],
+                    pd.Timestamp("2026-01-01", tz="UTC"),
+                    pd.Timestamp("2026-01-10", tz="UTC"),
+                    temp_dir,
+                )
+
+            self.assertFalse(stale_cache.exists())
+            self.assertTrue((Path(temp_dir) / storage.CACHE_FORMAT_FILE).is_file())
 
     def test_download_data_skips_the_provider_for_a_same_day_range(self):
         today = pd.Timestamp.now(tz="UTC").normalize()

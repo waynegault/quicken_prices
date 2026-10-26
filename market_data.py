@@ -14,7 +14,13 @@ import yfinance as yf
 from common import native_currencies, pluralise
 from market_models import TickerMetadata
 from settings import AppSettings, RetrySettings
-from storage import CACHE_COLUMNS, load_cache, normalize_cache_data, save_cache
+from storage import (
+    CACHE_COLUMNS,
+    load_cache,
+    normalize_cache_data,
+    prepare_cache,
+    save_cache,
+)
 
 PUBLIC_HOLIDAYS = {"01-01", "12-25", "12-26"}
 # Retrying is only worth it for failures that a second attempt can clear. A
@@ -348,6 +354,20 @@ def _normalize_utc_day(value: pd.Timestamp, name: str) -> pd.Timestamp:
     return normalized.tz_convert("UTC").normalize()
 
 
+def _trading_dates(values: pd.Series) -> pd.Series:
+    """Return each bar's exchange-local trading date at UTC midnight.
+
+    A provider stamps a daily bar at local midnight, so converting that instant
+    to UTC first moves an exchange east of UTC onto the previous calendar day.
+    The date the bar belongs to is the calendar date in the provider's own
+    timezone, which is what Quicken is given.
+    """
+    dates = pd.to_datetime(values, errors="coerce")
+    if isinstance(dates.dtype, pd.DatetimeTZDtype):
+        dates = dates.dt.tz_localize(None)
+    return dates.dt.normalize().dt.tz_localize("UTC")
+
+
 def _ticker_start_date(
     ticker_info: TickerMetadata,
     start_date: pd.Timestamp,
@@ -424,6 +444,7 @@ def fetch_historical_data(
         logging.info("No tickers provided. Returning empty DataFrame.")
         return pd.DataFrame(columns=list(CACHE_COLUMNS) + ["Type", "Original Currency"])
 
+    prepare_cache(cache_dir)
     logging.info(
         f"Seeking data from {start_date.strftime('%d/%m/%Y')} "
         f"to {end_date.strftime('%d/%m/%Y')}\n"
@@ -650,9 +671,7 @@ def download_data(
 
     raw_df = raw_df.reset_index().rename(columns={"Close": "Old Price"})
     raw_df["Ticker"] = ticker_symbol
-    raw_df["Date"] = pd.to_datetime(
-        raw_df["Date"], utc=True, errors="coerce"
-    ).dt.normalize()
+    raw_df["Date"] = _trading_dates(raw_df["Date"])
     raw_df["Old Price"] = pd.to_numeric(raw_df["Old Price"], errors="coerce")
     source_rows = len(raw_df)
     raw_df = raw_df.dropna(subset=["Date", "Old Price"]).loc[:, CACHE_COLUMNS]
