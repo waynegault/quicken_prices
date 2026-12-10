@@ -1,23 +1,32 @@
-"""The Start-menu launcher chain that starts this application on this machine.
+"""The launcher chain that starts this application from the Start menu.
 
-These checks read a Start-menu shortcut and a wrapper that live outside the
-checkout, so they are specific to this machine and skip anywhere else - including
-a clean CI checkout, where those files cannot exist.
+The two launchers are tracked files, so their checks run on every box. The
+Start-menu shortcut and the wrapper it calls live outside the checkout and are
+set up per box, so those checks run only where that registration exists, and the
+wrapper is compared against text rendered from *this* checkout: each box's
+wrapper names its own checkout path, and a pasted path from another box would be
+silently wrong here instead of failing.
 """
 
+import os
 import subprocess
 import unittest
 from pathlib import Path
 
-CHECKOUT = Path(r"C:\Users\wayne\GitHub\Python\Projects\quicken_prices")
-SHORTCUT = Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Update Prices.lnk")
-WRAPPER = Path(r"C:\Programs\bat Files\quickenprice.bat")
+CHECKOUT = Path(__file__).resolve().parent
 LEGACY_LAUNCHER = CHECKOUT / "quickenprice.bat"
 CURRENT_LAUNCHER = CHECKOUT / "quicken_prices.bat"
 
-WRAPPER_CONTENT = """\
+# The all-users Start menu, from the environment rather than a literal: the
+# shortcut is this box's registration, not repository state.
+START_MENU = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / (
+    "Microsoft/Windows/Start Menu/Programs"
+)
+SHORTCUT = START_MENU / "Update Prices.lnk"
+
+WRAPPER_TEMPLATE = """\
 @echo off
-call "C:\\Users\\wayne\\GitHub\\Python\\Projects\\quicken_prices\\quickenprice.bat"
+call "{launcher}"
 exit /b %ERRORLEVEL%"""
 
 LAUNCHER_CONTENT = """\
@@ -71,6 +80,13 @@ def read_script(path: Path) -> str:
     return normalise(path.read_text(encoding="utf-8"))
 
 
+def expected_wrapper(checkout: Path) -> str:
+    """The wrapper text this checkout's own launcher requires."""
+    return normalise(
+        WRAPPER_TEMPLATE.format(launcher=checkout / LEGACY_LAUNCHER.name)
+    )
+
+
 def shortcut_target(path: Path) -> str:
     """Ask the shell for the target Explorer would actually use."""
     completed = subprocess.run(
@@ -91,26 +107,32 @@ def shortcut_target(path: Path) -> str:
     return completed.stdout.strip()
 
 
-@unittest.skipUnless(
-    Path(__file__).resolve().parent == CHECKOUT,
-    "the Start-menu launcher chain exists only on this machine's checkout",
-)
-class LauncherChainTests(unittest.TestCase):
-    def test_the_start_menu_shortcut_points_at_the_wrapper(self):
-        self.assertTrue(SHORTCUT.is_file(), f"shortcut missing: {SHORTCUT}")
-        # Compare paths rather than strings: Windows ignores case, and the shell
-        # is free to return the stored target with different casing.
-        self.assertEqual(Path(shortcut_target(SHORTCUT)), WRAPPER)
-
-    def test_the_wrapper_calls_the_repository_launcher(self):
-        self.assertTrue(WRAPPER.is_file(), f"wrapper missing: {WRAPPER}")
-        self.assertEqual(read_script(WRAPPER), WRAPPER_CONTENT)
+class LauncherScriptTests(unittest.TestCase):
+    """The tracked launchers, which are the same on every box."""
 
     def test_the_legacy_launcher_runs_the_project_interpreter(self):
         # The wrapper outside the checkout still calls this name, so the file
         # the audit renamed has to keep existing under it.
         self.assertTrue(LEGACY_LAUNCHER.is_file(), f"launcher missing: {LEGACY_LAUNCHER}")
-        self.assertEqual(read_script(LEGACY_LAUNCHER), LAUNCHER_CONTENT)
+        self.assertEqual(read_script(LEGACY_LAUNCHER), normalise(LAUNCHER_CONTENT))
 
     def test_both_launcher_names_hold_the_same_script(self):
         self.assertEqual(read_script(LEGACY_LAUNCHER), read_script(CURRENT_LAUNCHER))
+
+
+@unittest.skipUnless(
+    SHORTCUT.is_file(),
+    f"no Start-menu shortcut on this box: {SHORTCUT}",
+)
+class LauncherChainTests(unittest.TestCase):
+    """This box's Start-menu registration, skipped where none is set up."""
+
+    def test_the_start_menu_shortcut_points_at_an_existing_wrapper(self):
+        target = Path(shortcut_target(SHORTCUT))
+        # The wrapper's own name and directory are chosen per box, so it is
+        # discovered from the shortcut rather than pinned to one box's layout.
+        self.assertTrue(target.is_file(), f"shortcut target missing: {target}")
+
+    def test_the_wrapper_calls_this_checkout_s_launcher(self):
+        wrapper = Path(shortcut_target(SHORTCUT))
+        self.assertEqual(read_script(wrapper), expected_wrapper(CHECKOUT))

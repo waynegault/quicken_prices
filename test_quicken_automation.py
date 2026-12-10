@@ -369,23 +369,39 @@ class QuickenAutomationTests(unittest.TestCase):
 
     def test_import_data_file_reports_a_missing_confirmation(self):
         config = AppSettings(paths={"base": "."})
+        window = mock.Mock(_hWnd=1234)
 
         with (
             mock.patch.object(
                 quicken_automation, "activate_window_by_title", return_value=True
             ),
-            mock.patch.object(quicken_automation.pyautogui, "typewrite") as typewrite,
-            mock.patch.object(quicken_automation.pyautogui, "press"),
+            mock.patch.object(
+                quicken_automation.gw, "getWindowsWithTitle", return_value=[window]
+            ),
+            mock.patch.object(
+                quicken_automation, "set_dialog_path", return_value=True
+            ) as set_path,
+            mock.patch.object(quicken_automation.ctypes.windll.user32, "PostMessageW",
+                              create=True),
             mock.patch.object(quicken_automation.time, "sleep"),
             mock.patch.object(quicken_automation.time, "time", side_effect=[0.0, 121.0]),
             self.assertLogs(level="ERROR") as captured,
         ):
             self.assertFalse(quicken_automation.import_data_file(config))
 
-        typewrite.assert_called_once()
+        set_path.assert_called_once()
         self.assertIn(
             "Timed out waiting for the Quicken import confirmation", captured.output[0]
         )
+
+    def test_set_dialog_path_reports_a_missing_field(self):
+        # A dialog without the path control must report failure, not raise: the
+        # caller falls back to typing on this signal.
+        with mock.patch.object(
+            quicken_automation.ctypes.windll.user32, "GetDlgItem", return_value=0,
+            create=True,
+        ):
+            self.assertFalse(quicken_automation.set_dialog_path(999, "C:\\x.csv"))
 
     def test_activate_window_restores_a_minimized_window(self):
         window = mock.Mock()

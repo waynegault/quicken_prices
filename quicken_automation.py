@@ -26,9 +26,23 @@ QUICKEN_MAIN_WINDOW_TITLE = "Quicken XG 2004"
 QUICKEN_PRODUCT_NAME = QUICKEN_MAIN_WINDOW_TITLE
 QUICKEN_PORTFOLIO_VIEW = "Investing Centre"
 QUICKEN_IMPORT_DIALOG_TITLE = "Import Price Data"
-# File > Import > Import &Prices, read from the live menu with GetMenuItemID.
+# Menu command ids, read from the live menu with GetMenuItemID (not guessed).
+# 7011 is File > Import > QIF File in the menu, but with the Investing Centre view
+# active the same id dispatches to Import Prices instead. See open_import_dialog.
 QUICKEN_IMPORT_PRICES_COMMAND_ID = 7011
+# Investing > Portfolio, whose accelerator is Ctrl+U (menu text "&Portfolio\tCtrl+U").
+QUICKEN_PORTFOLIO_COMMAND_ID = 7256
 WM_COMMAND = 0x0111
+WM_SETTEXT = 0x000C
+WM_GETTEXT = 0x000D
+WM_GETTEXTLENGTH = 0x000E
+EM_SETSEL = 0x00B1
+DIALOG_PATH_FIELD_ID = 103
+DIALOG_OK_BUTTON_ID = 32767
+# A message box's OK is IDOK (1), not the dialog template's custom button id.
+IDOK_COMMAND_ID = 1
+DIALOG_MESSAGE_FIELD_ID = 100
+QUICKEN_IMPORT_SUCCESS_TEXT = "Successfully imported"
 
 
 @dataclass
@@ -187,29 +201,119 @@ def is_elevated():
 
     return bool(ctypes.windll.shell32.IsUserAnAdmin())
 
+def read_control_text(parent_hwnd: int, control_id: int) -> str:
+    """Read a child control's text from another process.
+
+    Uses ``WM_GETTEXT``, not ``GetWindowTextW``: the latter returns an empty
+    string for a control owned by a different process (measured: 0 chars where
+    ``WM_GETTEXT`` read the full text).
+    """
+    try:
+        u32 = ctypes.windll.user32
+        child = u32.GetDlgItem(parent_hwnd, control_id)
+        if not child:
+            return ""
+        length = u32.SendMessageW(child, WM_GETTEXTLENGTH, 0, 0)
+        buf = ctypes.create_unicode_buffer(max(length + 1, 2))
+        u32.SendMessageW(child, WM_GETTEXT, length + 1, buf)
+        return buf.value
+    except Exception as e:
+        logging.debug(f"Could not read control {control_id}: {e}")
+        return ""
+
+def set_dialog_path(dialog_hwnd: int, filename: str) -> bool:
+    """Set the import dialog's path field and verify the value took.
+
+    ``SetDlgItemTextW`` sets the control's text but not the edit control's
+    internal selection, so ``WM_SETTEXT`` plus a select-all is sent to the edit
+    control itself (measured to work on this build). The read-back is the point:
+    it reports whether the dialog now holds the path, instead of assuming that a
+    successful PostMessage means the field was filled.
+
+    The read-back must use ``WM_GETTEXT``, not ``GetWindowTextW``. Quicken's edit
+    control lives in another process, and ``GetWindowTextW`` cannot read a
+    foreign process's control text: measured here it returned **0 characters**
+    for a field that ``WM_GETTEXT`` read back in full (49 chars, exact match).
+    Verifying with the wrong call reported a failed fill that had in fact
+    succeeded, and silently sent the import down the typing fallback.
+    """
+    try:
+        u32 = ctypes.windll.user32
+        field_hwnd = u32.GetDlgItem(dialog_hwnd, DIALOG_PATH_FIELD_ID)
+        if not field_hwnd:
+            logging.debug("Dialog %s has no control %s.", dialog_hwnd, DIALOG_PATH_FIELD_ID)
+            return False
+        u32.SendMessageW(field_hwnd, WM_SETTEXT, 0, ctypes.c_wchar_p(filename))
+        u32.SendMessageW(field_hwnd, EM_SETSEL, 0, -1)
+        length = u32.SendMessageW(field_hwnd, WM_GETTEXTLENGTH, 0, 0)
+        readback = ctypes.create_unicode_buffer(max(length + 1, 2))
+        u32.SendMessageW(field_hwnd, WM_GETTEXT, length + 1, readback)
+        if readback.value != filename:
+            logging.debug("Path read-back %r != %r", readback.value, filename)
+            return False
+        return True
+    except Exception as e:
+        logging.debug(f"Could not set the dialog path: {e}")
+        return False
+
 def import_data_file(config: AppSettings) -> bool:
 
     try:
         output_file_name = config.paths.data_file
         base_path = config.paths.base
         filename = str(Path(base_path) / output_file_name)
-        portfolio_title = portfolio_window_title(config)
 
         if not activate_window_by_title(QUICKEN_IMPORT_DIALOG_TITLE, timeout=5):
             logging.error("Import Price Data dialog is not available for file entry.")
             return False
 
-        # Type the file name into the dialog
-        pyautogui.typewrite(filename, interval=0.01)
-        time.sleep(0.5)  # Small delay before hitting enter for stability
-        pyautogui.press("enter")
+        # Fill the path field directly, then read it back.
+        dialog_windows = gw.getWindowsWithTitle(QUICKEN_IMPORT_DIALOG_TITLE)
+        if not dialog_windows:
+            logging.error("Import Price Data dialog vanished before the path could be set.")
+            return False
+        dialog_hwnd = window_handle(dialog_windows[0])
 
-        # Wait to get to the price import success dialogue
+        if not set_dialog_path(dialog_hwnd, filename):
+            logging.warning(
+                "Could not set the path field directly; typing it instead."
+            )
+            pyautogui.typewrite(filename, interval=0.01)
+            time.sleep(0.5)
+
+        # Submit with the dialog's own OK id rather than a bare Enter keystroke,
+        # falling back to the key if the post is refused.
+        if not ctypes.windll.user32.PostMessageW(
+            dialog_hwnd, WM_COMMAND, DIALOG_OK_BUTTON_ID, 0
+        ):
+            logging.warning("Could not post the dialog's OK command; pressing Enter.")
+            pyautogui.press("enter")
+
+        # Wait to get to the price import success dialogue. Its own OK button is
+        # dismissed by command id like the import dialog, so the sequence does
+        # not depend on which window happens to hold focus; Enter is only the
+        # fallback when no dialog is present to receive the command.
         start_time = time.time()
         while time.time() - start_time < 120:
-            if activate_window_by_title(portfolio_title, timeout=0.5):
-                time.sleep(2)
-                pyautogui.press("enter")
+            # The result box is titled "Quicken 2004", which is also the title of
+            # the "This field may not be left blank." error box, so the title
+            # alone proves nothing. Read the message and require the success
+            # wording (measured: "Successfully imported 1080 price(s).").
+            for candidate in gw.getWindowsWithTitle("Quicken 2004"):
+                message = read_control_text(
+                    window_handle(candidate), DIALOG_MESSAGE_FIELD_ID
+                )
+                if not message:
+                    continue
+                if QUICKEN_IMPORT_SUCCESS_TEXT not in message:
+                    logging.error(f"Quicken reported an unexpected result: {message!r}")
+                    return False
+                logging.info(f"Quicken reported: {message}")
+                time.sleep(0.5)
+                if not ctypes.windll.user32.PostMessageW(
+                    window_handle(candidate), WM_COMMAND, IDOK_COMMAND_ID, 0
+                ):
+                    pyautogui.press("enter")
                 logging.info(
                     f"Successfully imported {format_path(filename)} at "
                     f"{pd.Timestamp.now().strftime('%d/%m/%Y %H:%M')}"
@@ -229,9 +333,16 @@ def open_import_dialog(config: AppSettings):
     """Open File > Import > Import Prices on the running Quicken.
 
     Driving the menu with ``alt+f, i, i`` keystrokes did not open the dialog on
-    this build. Posting ``WM_COMMAND`` with the menu item's own command id
-    (7011, read from the live menu with ``GetMenuItemID``) opens
-    "Import Price Data" directly and reliably, with no focus dependency.
+    this build. Posting ``WM_COMMAND`` with command id 7011 opens "Import Price
+    Data" directly, with no focus dependency.
+
+    Measured trap: the menu is byte-identical in both views - File > Import is
+    ``[(7011, 'QIF File'), (7034, 'Web Connect File')]`` from Home *and* from
+    Investing Centre - yet 7011 opens **QIF Import** from Home and **Import
+    Price Data** from Investing Centre. So the id is not a fixed synonym for the
+    dialog; the active view decides the dispatch. The caller must therefore
+    reach Investing Centre first, and this function only checks that some
+    dialog appeared, never that it is the right one.
     """
     try:
         if not activate_window_by_title(QUICKEN_MAIN_WINDOW_TITLE, timeout=5):
@@ -240,7 +351,7 @@ def open_import_dialog(config: AppSettings):
 
         main_window = gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE)[0]
         ctypes.windll.user32.PostMessageW(
-            main_window._hWnd, WM_COMMAND, QUICKEN_IMPORT_PRICES_COMMAND_ID, 0
+            window_handle(main_window), WM_COMMAND, QUICKEN_IMPORT_PRICES_COMMAND_ID, 0
         )
 
         # Wait to get to the price import dialogue box
@@ -265,7 +376,14 @@ def navigate_to_portfolio(config: AppSettings):
             logging.error("Quicken window is not active for portfolio navigation.")
             return False
 
-        pyautogui.hotkey("ctrl", "u")
+        # Post the Portfolio command (menu id 7256, Ctrl+U's own accelerator)
+        # rather than synthesising the keypress: a keystroke lands wherever
+        # focus happens to be, which is the failure this replaces. Measured on
+        # this build: no keystrokes needed to reach [Investing Centre].
+        main_window = gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE)[0]
+        ctypes.windll.user32.PostMessageW(
+            window_handle(main_window), WM_COMMAND, QUICKEN_PORTFOLIO_COMMAND_ID, 0
+        )
 
         # Wait to get to the investing portfolio page
         portfolio_title = portfolio_window_title(config)
@@ -376,6 +494,18 @@ def quicken_windows_for_data_file(data_file: str) -> list:
         if data_file_name in (getattr(window, "title", "") or "").casefold()
     ]
 
+def window_handle(window) -> int:
+    """Return a pygetwindow window's HWND, or 0 when it exposes none.
+
+    ``pygetwindow`` keeps the handle on the private ``_hWnd`` attribute, so every
+    caller that posts a window message has to read that name. Reading it here
+    through ``getattr`` keeps the one private name in one place and gives the
+    callers a single type: an int, or 0 for an object with no handle (a stub in
+    tests).
+    """
+    hwnd = getattr(window, "_hWnd", 0)
+    return hwnd if isinstance(hwnd, int) else 0
+
 def activate_window(window) -> bool:
     """Bring one window handle to the foreground.
 
@@ -403,8 +533,8 @@ def activate_window(window) -> bool:
         logging.debug(f"activate() raised for '{title}': {e}")
     time.sleep(0.2)
 
-    hwnd = getattr(window, "_hWnd", None)
-    if isinstance(hwnd, int) and hwnd:
+    hwnd = window_handle(window)
+    if hwnd:
         try:
             user32 = ctypes.windll.user32
             # Windows' foreground lock refuses SetForegroundWindow to a
