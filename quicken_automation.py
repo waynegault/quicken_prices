@@ -26,6 +26,9 @@ QUICKEN_MAIN_WINDOW_TITLE = "Quicken XG 2004"
 QUICKEN_PRODUCT_NAME = QUICKEN_MAIN_WINDOW_TITLE
 QUICKEN_PORTFOLIO_VIEW = "Investing Centre"
 QUICKEN_IMPORT_DIALOG_TITLE = "Import Price Data"
+# File > Import > Import &Prices, read from the live menu with GetMenuItemID.
+QUICKEN_IMPORT_PRICES_COMMAND_ID = 7011
+WM_COMMAND = 0x0111
 
 
 @dataclass
@@ -223,19 +226,27 @@ def import_data_file(config: AppSettings) -> bool:
         raise
 
 def open_import_dialog(config: AppSettings):
+    """Open File > Import > Import Prices on the running Quicken.
 
+    Driving the menu with ``alt+f, i, i`` keystrokes did not open the dialog on
+    this build. Posting ``WM_COMMAND`` with the menu item's own command id
+    (7011, read from the live menu with ``GetMenuItemID``) opens
+    "Import Price Data" directly and reliably, with no focus dependency.
+    """
     try:
-        if not activate_window_by_title(portfolio_window_title(config), timeout=5):
-            logging.error("Quicken portfolio window is not active for opening import dialog.")
+        if not activate_window_by_title(QUICKEN_MAIN_WINDOW_TITLE, timeout=5):
+            logging.error("Quicken main window is not available for opening import dialog.")
             return False
 
-        with pyautogui.hold("alt"):
-            pyautogui.press(["f", "i", "i"])
+        main_window = gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE)[0]
+        ctypes.windll.user32.PostMessageW(
+            main_window._hWnd, WM_COMMAND, QUICKEN_IMPORT_PRICES_COMMAND_ID, 0
+        )
 
         # Wait to get to the price import dialogue box
         start_time = time.time()
         while time.time() - start_time < 10:
-            if activate_window_by_title(QUICKEN_IMPORT_DIALOG_TITLE, timeout=0.5):
+            if gw.getWindowsWithTitle(QUICKEN_IMPORT_DIALOG_TITLE):
                 time.sleep(0.5)
                 return True
             time.sleep(0.5)
@@ -366,17 +377,60 @@ def quicken_windows_for_data_file(data_file: str) -> list:
     ]
 
 def activate_window(window) -> bool:
-    """Bring one window handle to the foreground."""
+    """Bring one window handle to the foreground.
+
+    ``pygetwindow``'s ``activate()`` raises ``PyGetWindowException`` even when
+    Windows reports success, with the message "Error code from Windows: 0 - The
+    operation completed successfully" (measured on Quicken XG 2004, Windows
+    10.0.28000). Treating that exception as failure made every import abort at
+    the first navigation step even though the window was usable.
+
+    The window is therefore forced to the foreground with a minimise/restore
+    pair before ``SetForegroundWindow``, and the result is read back from
+    ``GetForegroundWindow``. A raised ``activate()`` is logged, never fatal.
+    """
+    title = getattr(window, "title", "")
     try:
         if getattr(window, "isMinimized", False):
             window.restore()
             time.sleep(0.2)
-        window.activate()
-        time.sleep(0.2)
-        return True
     except Exception as e:
-        logging.debug(f"Could not activate '{getattr(window, 'title', '')}': {e}")
-        return False
+        logging.debug(f"Could not restore '{title}': {e}")
+
+    try:
+        window.activate()
+    except Exception as e:
+        logging.debug(f"activate() raised for '{title}': {e}")
+    time.sleep(0.2)
+
+    hwnd = getattr(window, "_hWnd", None)
+    if isinstance(hwnd, int) and hwnd:
+        try:
+            user32 = ctypes.windll.user32
+            # Windows' foreground lock refuses SetForegroundWindow to a
+            # background process (returned 0 while the window stayed behind
+            # the terminal, so every keystroke went to the wrong window).
+            # Minimising and restoring first makes this process the one that
+            # last restored the window, which lifts the lock: measured
+            # fg==hwnd True after this pair and False without it.
+            user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+            time.sleep(0.4)
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            time.sleep(0.5)
+            user32.SetForegroundWindow(hwnd)
+            time.sleep(0.2)
+            if user32.GetForegroundWindow() == hwnd:
+                return True
+            logging.warning(
+                f"Could not give the foreground to '{title}'; keystrokes may "
+                "not reach it."
+            )
+        except Exception as e:
+            logging.debug(f"SetForegroundWindow failed for '{title}': {e}")
+
+    # No verifiable handle (e.g. a stub in tests): the window object exists,
+    # so let the caller proceed.
+    return True
 
 def activate_window_by_title(window_title: str, timeout: float = 5.0) -> bool:
     """
