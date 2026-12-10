@@ -189,3 +189,6 @@ documentation/Explaination of quickenprices.py.docx
 /splash.png
 # Run history (canary series, machine-local)
 run_history.csv
+
+# Unattended launcher log
+run-unattended.log

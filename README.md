@@ -100,6 +100,12 @@ which it does when it launches Quicken itself. That is exactly what
 drives. The interactive elevation path is unchanged, and a run started without
 the flag still asks for UAC as before.
 
+`quicken_prices_unattended.bat` passes both flags and appends everything to
+`run-unattended.log` instead of pausing on failure. **Use it, not
+`quicken_prices.bat`, for a scheduled task:** the interactive launcher's
+`pause` on error waits for a keypress that never comes, so the task neither
+finishes nor fails and its next run cannot start.
+
 The exit prompt is also skipped when `stdin` is not a terminal, so a task never
 blocks forever on `Press Enter to exit`.
 
@@ -111,7 +117,12 @@ git):
 ```csv
 timestamp,prices_imported,csv_rows
 2026-12-10T17:46:29,1080,1080
+2026-12-10T18:06:13,1080,1139
 ```
+
+`csv_rows` exceeds `prices_imported` because `data.csv` carries both the equity
+prices and the FX rates the import converts, while Quicken's own count covers
+the prices it stored.
 
 `prices_imported` is the count Quicken itself reports. It is stable across
 healthy runs, so a drop is visible as a change in the series — a ticker or an FX
