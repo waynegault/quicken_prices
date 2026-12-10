@@ -21,9 +21,12 @@ launcher's own default, which is 3.12 on this machine, and the application check
 the venv's *interpreter path* rather than its version — so a venv built from
 another release runs instead of warning.
 
-`requirements.txt` is the only declaration of the dependency constraints; there is
-no lock file. A single-user script rebuilt from those ranges is reproducible
-enough, and a freeze would pin transitive packages to one machine's resolution.
+`requirements.txt` remains the only declaration of the dependency constraints.
+`requirements.lock.txt` is a **record**, not an enforced lock: it is the
+`pip freeze` of the reference `.venv`, kept so the two machines this runs on
+(the ProArt and the XPS) can be compared rather than hoped to match. Install
+from `requirements.txt`; diff against the lock file when the two behave
+differently.
 
 ### Launch it through the venv
 
@@ -74,6 +77,45 @@ configured data file. If it has a different file open, the run stops with
 "Quicken is already open with a different data file" instead of writing prices
 into the wrong portfolio. The portfolio view title is derived from the configured
 file, so every GUI step is scoped to it.
+
+### Unattended runs
+
+Two flags make the run safe from a scheduled task. A task has nobody at the
+keyboard, so it cannot answer a UAC prompt and must not drive a Quicken window
+in use.
+
+| Flag | Effect |
+| --- | --- |
+| `--refuse-if-running` | If any Quicken window is open, log the titles and exit `3` before fetching anything |
+| `--no-elevate` | Skip the UAC re-launch and run the import at the current integrity level |
+
+```powershell
+.\.venv\Scripts\python.exe quicken_prices.py --refuse-if-running --no-elevate
+```
+
+`--no-elevate` is sound because every GUI step is a window message, not a
+synthetic keystroke, so the script only has to share Quicken's integrity level —
+which it does when it launches Quicken itself. That is exactly what
+`--refuse-if-running` guarantees: an unattended run always owns the Quicken it
+drives. The interactive elevation path is unchanged, and a run started without
+the flag still asks for UAC as before.
+
+The exit prompt is also skipped when `stdin` is not a terminal, so a task never
+blocks forever on `Press Enter to exit`.
+
+### Run history
+
+A successful import appends one line per run to `run_history.csv` (ignored by
+git):
+
+```csv
+timestamp,prices_imported,csv_rows
+2026-12-10T17:46:29,1080,1080
+```
+
+`prices_imported` is the count Quicken itself reports. It is stable across
+healthy runs, so a drop is visible as a change in the series — a ticker or an FX
+pair that stopped resolving — weeks before it shows as a flat line on a chart.
 
 ## Configuration
 

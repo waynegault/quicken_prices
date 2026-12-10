@@ -171,6 +171,31 @@ all technical debt has been eliminated.
   runner-specific assumption cannot hide behind the runner CI happens to prefer.
   (`34b2c03`)
 
+### Unattended operation
+
+- **Nothing could run this on a schedule.** The elevation re-launch needs a UAC
+  prompt, an exit prompt blocked a task forever, a run would drive a Quicken the
+  user had open, and no record survived a run. Two flags now carry the contract:
+  `--refuse-if-running` logs the open window titles and exits `3` before fetching
+  anything, and `--no-elevate` skips both the re-launch and the elevation gate.
+  The gate can be skipped safely because every GUI step is a window message
+  rather than a synthetic keypress, so the script only has to share Quicken's
+  integrity level — which it does when it launches Quicken itself, and
+  `--refuse-if-running` is what guarantees it always does. The exit prompt is
+  skipped when `stdin` is not a terminal. Tests cover the exit code, the
+  elevation gate being both kept and skipped, and the argument defaults; the
+  interactive paths are unchanged.
+- **A run left no record.** `record_run` appends `timestamp, prices_imported,
+  csv_rows` to `run_history.csv`, and `prices_imported` is parsed from the
+  message Quicken itself prints (`Successfully imported N price(s).`). That
+  count is the canary: it is stable across healthy runs, so the series shows a
+  ticker or FX pair that stopped resolving long before a flat price chart does.
+  A failure to write the file is logged and never fails the run.
+- **The dependency versions were unrecorded.** `requirements.lock.txt` is the
+  `pip freeze` of the reference `.venv`. It is a record, not an enforced lock:
+  installs still come from `requirements.txt`, and the file exists so the ProArt
+  and the XPS can be diffed when they disagree instead of guessed at.
+
 ## Remaining and deferred
 
 - **Internal cache gaps are not reconciled.** Cache planning fetches only
@@ -187,12 +212,16 @@ all technical debt has been eliminated.
 - **Calendar assumptions are incomplete.** Date adjustment handles weekends
   and a small set of fixed-date holidays, not full exchange-specific holiday
   calendars or observed holidays.
-- **Provider and Windows integration remain partly untested.** The mocked
-  branches are covered and the GUI path has a documented manual smoke procedure,
-  but no live network run or Quicken 2004 GUI end-to-end run has been performed,
-  so both seams are still unverified against the real thing.
-- **Operational logs are not tracked.** `prices.log` is ignored and no
-  representative runtime log was available in the worktree to inspect.
+- **Provider and Windows integration were exercised live on 2026-12-10** — a
+  full run fetched 1080 prices and Quicken reported `Successfully imported
+  1080 price(s).` in the real portfolio window, so the command ids, the edit-box
+  text round trip and the confirmation path are confirmed against the installed
+  Quicken 2004, not just against mocks. What remains unverified is the *edges*:
+  a provider outage mid-run, and Quicken closing while a dialog is open are still
+  covered only by the mocked branches and the manual smoke table.
+- **Operational logs are not tracked.** `prices.log` is ignored, and the
+  representative runtime log from a passing run lives in `D:\QuickenBackup\`-era
+  history rather than in the checkout, so a reader still has to produce one.
 - **Some provider/orchestration functions remain moderately large**, notably
   `get_tickers` and `validate_ticker` (63 and 48 lines in the current source).
   No remaining function is over 80 lines. Decompose further only when

@@ -48,7 +48,7 @@ class ConfigurationTests(unittest.TestCase):
             mock.patch.object(qp, "pause_before_exit"),
         ):
             with self.assertRaisesRegex(RuntimeError, "wrong interpreter"):
-                qp.main()
+                qp.main([])
 
         self.assertEqual(order, ["logging", "interpreter"])
 
@@ -206,7 +206,7 @@ class ConfigurationTests(unittest.TestCase):
         ):
             with self.assertLogs(level="ERROR") as captured:
                 with self.assertRaisesRegex(RuntimeError, "bad config"):
-                    qp.main()
+                    qp.main([])
         self.assertIn("An unexpected error occurred", captured.output[0])
 
     def test_startup_self_check_does_not_touch_user_cache(self):
@@ -218,6 +218,88 @@ class ConfigurationTests(unittest.TestCase):
 
             qp.run_startup_self_check(config)
             self.assertFalse((Path(temp_dir) / "cache").exists())
+
+
+class UnattendedRunTests(unittest.TestCase):
+    """The flags a scheduled task needs: no UAC prompt, no hijacked window."""
+
+    def _run_main(self, argv, *, windows=(), imported=True):
+        """Run main() far enough to observe the import call, then stop."""
+        config = mock.Mock()
+        config.paths.base = tempfile.gettempdir()
+        config.paths.cache = "cache"
+        config.tickers = []
+        config.home_currency = "GBP"
+        import_calls = []
+
+        def fake_import(cfg, *, require_elevation=True):
+            import_calls.append(require_elevation)
+            return imported
+
+        with (
+            mock.patch.object(qp, "ensure_project_python"),
+            mock.patch.object(qp, "load_configuration", return_value=config),
+            mock.patch.object(qp, "setup_logging"),
+            mock.patch.object(qp, "run_startup_self_check"),
+            mock.patch.object(qp, "run_as_admin", return_value=False) as admin,
+            mock.patch.object(qp, "any_quicken_window", return_value=list(windows)),
+            mock.patch.object(qp, "get_tickers", return_value=[]),
+            mock.patch.object(qp, "get_date_range", return_value=(None, None)),
+            mock.patch.object(
+                qp, "fetch_historical_data", return_value=qp.pd.DataFrame({"a": [1]})
+            ),
+            mock.patch.object(qp, "convert_prices"),
+            mock.patch.object(
+                qp,
+                "process_converted_prices",
+                return_value=qp.pd.DataFrame({"price": [1.0, 2.0]}),
+            ),
+            mock.patch.object(qp, "save_to_csv"),
+            mock.patch.object(qp, "clean_cache"),
+            mock.patch.object(qp, "quicken_import", side_effect=fake_import),
+            mock.patch.object(qp, "last_import_count", return_value=1080),
+            mock.patch.object(qp, "record_run"),
+            mock.patch.object(qp, "pause_before_exit"),
+        ):
+            qp.main(argv)
+        return admin, import_calls
+
+    def test_refuse_if_running_exits_three_without_importing(self):
+        window = mock.Mock()
+        window.title = "Quicken XG 2004 - Home - [Investing Centre]"
+        with self.assertRaises(SystemExit) as raised:
+            self._run_main(["--refuse-if-running"], windows=[window])
+        self.assertEqual(raised.exception.code, qp.EXIT_QUICKEN_ALREADY_RUNNING)
+
+    def test_refuse_if_running_proceeds_when_quicken_is_closed(self):
+        _admin, import_calls = self._run_main(["--refuse-if-running"], windows=[])
+        self.assertEqual(import_calls, [True])
+
+    def test_no_elevate_skips_the_uac_prompt_and_the_elevation_gate(self):
+        admin, import_calls = self._run_main(["--no-elevate"])
+        admin.assert_not_called()
+        self.assertEqual(import_calls, [False])
+
+    def test_parse_arguments_defaults_to_interactive_and_elevated(self):
+        args = qp.parse_arguments([])
+        self.assertFalse(args.refuse_if_running)
+        self.assertFalse(args.no_elevate)
+
+    def test_record_run_writes_a_header_once_and_one_row_per_run(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = AppSettings(paths={"base": temp_dir})
+            qp.record_run(config, imported=1080, csv_rows=1080)
+            qp.record_run(config, imported=None, csv_rows=900)
+            lines = (
+                (Path(temp_dir) / qp.RUN_HISTORY_FILE)
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+
+        self.assertEqual(lines[0], "timestamp,prices_imported,csv_rows")
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[1].endswith(",1080,1080"))
+        self.assertTrue(lines[2].endswith(",,900"))
 
 
 if __name__ == "__main__":

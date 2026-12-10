@@ -187,3 +187,5 @@ documentation/Explaination of quickenprices.py.docx
 /q.ico
 /QuickenPrices.spec
 /splash.png
+# Run history (canary series, machine-local)
+run_history.csv

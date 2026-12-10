@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -43,6 +44,18 @@ DIALOG_OK_BUTTON_ID = 32767
 IDOK_COMMAND_ID = 1
 DIALOG_MESSAGE_FIELD_ID = 100
 QUICKEN_IMPORT_SUCCESS_TEXT = "Successfully imported"
+
+# The count in "Successfully imported 1080 price(s)." is a canary: it is stable
+# across healthy runs, so a sudden drop means a ticker or FX pair stopped
+# resolving. Kept at module scope because the import reports it from inside a
+# window poll, one frame below the caller that records it.
+_IMPORT_COUNT_PATTERN = re.compile(r"imported\s+(\d+)\s+price", re.IGNORECASE)
+_last_import_count: int | None = None
+
+
+def last_import_count() -> int | None:
+    """Return the price count Quicken reported in the most recent import."""
+    return _last_import_count
 
 
 @dataclass
@@ -309,6 +322,10 @@ def import_data_file(config: AppSettings) -> bool:
                     logging.error(f"Quicken reported an unexpected result: {message!r}")
                     return False
                 logging.info(f"Quicken reported: {message}")
+                global _last_import_count
+                match = _IMPORT_COUNT_PATTERN.search(message)
+                if match:
+                    _last_import_count = int(match.group(1))
                 time.sleep(0.5)
                 if not ctypes.windll.user32.PostMessageW(
                     window_handle(candidate), WM_COMMAND, IDOK_COMMAND_ID, 0
@@ -494,6 +511,14 @@ def quicken_windows_for_data_file(data_file: str) -> list:
         if data_file_name in (getattr(window, "title", "") or "").casefold()
     ]
 
+def any_quicken_window() -> list:
+    """Return every Quicken top-level window, whatever file it has open.
+
+    Used by the unattended guard: a scheduled run must not drive a Quicken the
+    user is working in, and the title prefix is the same for every data file.
+    """
+    return list(gw.getWindowsWithTitle(QUICKEN_MAIN_WINDOW_TITLE))
+
 def window_handle(window) -> int:
     """Return a pygetwindow window's HWND, or 0 when it exposes none.
 
@@ -610,12 +635,17 @@ def setup_pyautogui():
     pyautogui.FAILSAFE = True  # Fail-safe: slam the mouse into a corner to abort.
     pyautogui.PAUSE = 0.3  # Delay between actions
 
-def quicken_import(config: AppSettings) -> bool:
+def quicken_import(config: AppSettings, *, require_elevation: bool = True) -> bool:
     """
     Automates the process of importing data into Quicken.
 
     Args:
         config: Configuration dictionary.
+        require_elevation: When False, run the import without administrative
+            rights. Every keystroke is a window message rather than a synthetic
+            key press, so the process only has to share Quicken's integrity
+            level - which it does when it launched Quicken itself. That is what
+            lets a scheduled task run without a UAC prompt it cannot answer.
 
     Returns:
         bool: True if the import process completes successfully.
@@ -623,7 +653,7 @@ def quicken_import(config: AppSettings) -> bool:
 
     logging.info("\nImport to Quicken 2004")
 
-    if not is_elevated():
+    if require_elevation and not is_elevated():
         file_path = Path(config.paths.base) / config.paths.data_file
         short_csv_path = format_path(file_path)
         target = (

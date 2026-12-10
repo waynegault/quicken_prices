@@ -4,6 +4,8 @@
 Fetch market prices, write a Quicken CSV, and optionally automate import.
 """
 
+import argparse
+import csv
 import logging
 import os
 import sys
@@ -24,7 +26,9 @@ try:
     from market_models import TickerMetadata
     from price_processing import convert_prices, process_converted_prices
     from quicken_automation import (
+        any_quicken_window,
         ensure_project_python,
+        last_import_count,
         quicken_import,
         run_as_admin,
         validate_quicken_path,
@@ -243,10 +247,65 @@ def _bootstrap_logging() -> None:
     )
 
 
-def main() -> None:
+RUN_HISTORY_FILE = "run_history.csv"
+EXIT_QUICKEN_ALREADY_RUNNING = 3
+
+
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the flags that make an unattended run safe."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--refuse-if-running",
+        action="store_true",
+        help=(
+            "Exit with code 3 when any Quicken window is open, instead of "
+            "driving a window the user may be working in."
+        ),
+    )
+    parser.add_argument(
+        "--no-elevate",
+        action="store_true",
+        help=(
+            "Run the import at the current integrity level instead of asking "
+            "for UAC. Use for scheduled tasks, which cannot answer a prompt."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def record_run(config: AppSettings, *, imported: int | None, csv_rows: int) -> None:
+    """Append one line per run to the history file.
+
+    The imported count is a canary: it is stable across healthy runs, so a drop
+    is visible as a change in the series rather than as a flat chart nobody
+    notices for weeks. A failure to write it is logged and never fails the run.
+    """
+    history_path = Path(config.paths.base) / RUN_HISTORY_FILE
+    try:
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        new_file = not history_path.exists()
+        with history_path.open("a", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            if new_file:
+                writer.writerow(["timestamp", "prices_imported", "csv_rows"])
+            writer.writerow(
+                [
+                    pd.Timestamp.now().isoformat(timespec="seconds"),
+                    "" if imported is None else imported,
+                    csv_rows,
+                ]
+            )
+    except Exception as error:
+        logging.warning(f"Could not write the run history file: {error}")
+
+
+def main(argv: list[str] | None = None) -> None:
     """Run the validated market-data, conversion, export, and import flow."""
+    args = parse_arguments(argv)
     exit_prompt = "\n\t Press Enter to exit...\n\t"
-    should_pause_before_exit = True
+    # A scheduled task has no terminal to answer a prompt, and input() would
+    # raise straight into the handler that is meant to keep a console open.
+    should_pause_before_exit = sys.stdin is not None and sys.stdin.isatty()
 
     try:
         _bootstrap_logging()
@@ -261,7 +320,19 @@ def main() -> None:
         setup_logging(config)
         run_startup_self_check(config)
 
-        if run_as_admin():
+        if args.refuse_if_running:
+            running = any_quicken_window()
+            if running:
+                titles = ", ".join(
+                    repr(getattr(window, "title", "")) for window in running
+                )
+                logging.error(
+                    "Quicken is already open, so this unattended run will not "
+                    f"touch it: {titles}. Close Quicken and run again."
+                )
+                raise SystemExit(EXIT_QUICKEN_ALREADY_RUNNING)
+
+        if not args.no_elevate and run_as_admin():
             should_pause_before_exit = False
             return
 
@@ -289,7 +360,12 @@ def main() -> None:
         output_csv = process_converted_prices(processed_data, start_date)
         save_to_csv(output_csv, config)
         clean_cache(config)
-        if quicken_import(config):
+        if quicken_import(config, require_elevation=not args.no_elevate):
+            record_run(
+                config,
+                imported=last_import_count(),
+                csv_rows=len(output_csv),
+            )
             logging.info("Price data exported and imported successfully.")
         else:
             logging.info("Price data exported; Quicken GUI import was not performed.")
