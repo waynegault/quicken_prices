@@ -59,6 +59,14 @@ all technical debt has been eliminated.
   the requested window, one prior FX row is retained for conversion, and a
   current quote is not added when the requested end date is in the past.
   (`39e4a7f`)
+- **The FX calendar fill stopped short of the quote it had just added** — the
+  fill ran before `_append_current_price`, so it spanned only the cache. On a
+  run whose last cached bar was a few days old and whose quote supplied today,
+  every day in between was dropped: the series carried the prior context row
+  and today, and nothing else, leaving a weekend-sized hole in `data.csv`
+  exactly when a refresh had just happened. Appending first puts the fill's
+  upper bound at today, so the carried rate covers those days, and a regression
+  test pins the cache-five-days-back case. (`e1ebd34`)
 - **Ticker path and cache cleanup scope** — Pydantic ticker symbols reject path
   separators before cache use; expiry cleanup only removes `.csv` cache files.
   (`ef8095b`, `8ebe1bd`)
@@ -363,3 +371,7 @@ all technical debt has been eliminated.
   terminal), and the re-launch now carries the caller's flags. This batch was
   an inspection pass with the suite green throughout: the two defects it found
   were both in unattended-mode plumbing that no test had exercised end to end.
+- FX calendar days filled after the current quote — `e1ebd34`; 111 tests passed
+  under both runners, Ruff and compileall clean. The new test fails against the
+  previous ordering with the days between the cache and today missing, which is
+  the gap itself.
