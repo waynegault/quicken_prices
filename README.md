@@ -88,9 +88,10 @@ in use.
 | --- | --- |
 | `--refuse-if-running` | If any Quicken window is open, log the titles and exit `3` before fetching anything |
 | `--no-elevate` | Skip the UAC re-launch and run the import at the current integrity level |
+| `--no-pause` | Never wait for a keypress before exiting |
 
 ```powershell
-.\.venv\Scripts\python.exe quicken_prices.py --refuse-if-running --no-elevate
+.\.venv\Scripts\python.exe quicken_prices.py --refuse-if-running --no-elevate --no-pause
 ```
 
 `--no-elevate` is sound because every GUI step is a window message, not a
@@ -100,14 +101,20 @@ which it does when it launches Quicken itself. That is exactly what
 drives. The interactive elevation path is unchanged, and a run started without
 the flag still asks for UAC as before.
 
-`quicken_prices_unattended.bat` passes both flags and appends everything to
+`quicken_prices_unattended.bat` passes all three flags and appends everything to
 `run-unattended.log` instead of pausing on failure. **Use it, not
 `quicken_prices.bat`, for a scheduled task:** the interactive launcher's
 `pause` on error waits for a keypress that never comes, so the task neither
 finishes nor fails and its next run cannot start.
 
-The exit prompt is also skipped when `stdin` is not a terminal, so a task never
-blocks forever on `Press Enter to exit`.
+`--no-pause` is what guarantees that, and it is not redundant with the
+launcher's `<NUL` redirection. A task's `stdin` is usually `NUL`, and `NUL` is
+a character device, so `stdin.isatty()` still reports `True` on Windows and the
+in-process check alone printed `Press Enter to exit...` into
+`run-unattended.log` on every unattended run. It only returned because `NUL`
+reads as end-of-file; a console nobody types into would have blocked the task
+forever. An explicit flag says what the run is instead of inferring it from a
+`stdin` that cannot be trusted to report itself honestly.
 
 ### Run history
 
@@ -224,6 +231,7 @@ other, which is exactly what happened once.
 | `test_conversion.py` | FX conversion policy and Quicken output formatting |
 | `test_storage.py` | Cache round-trips, corruption, and atomic CSV writes |
 | `test_quicken_automation.py` | Quicken process ownership, elevation and GUI steps |
+| `test_launcher_chain.py` | The tracked launchers, and this box's Start-menu chain where registered |
 
 Every test that writes a file uses a temporary directory, and provider and GUI
 calls are mocked, so the suite needs no network, no Quicken installation, and no

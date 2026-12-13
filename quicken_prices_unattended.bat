@@ -11,6 +11,11 @@ rem Every failure is written to the log and returned as an exit code instead.
 rem
 rem --refuse-if-running: never drive a Quicken window the user has open.
 rem --no-elevate: no UAC prompt, because nobody is there to answer it.
+rem --no-pause: never call input(). `<NUL` alone does not do it: NUL is a
+rem character device, so Python's stdin.isatty() still says True and the app
+rem printed "Press Enter to exit..." into the log on every unattended run
+rem (measured). That only survived because NUL reads as end-of-file; a console
+rem with nobody typing would have hung the task, which is the outage above.
 rem
 rem DelayedExpansion is load-bearing, not style: a `start /wait /b` whose stdout
 rem is redirected into the log leaves %ERRORLEVEL% unset at parse time, so the
@@ -34,7 +39,7 @@ pushd "%PROJECT_DIR%" || (
     exit /b 1
 )
 
-start "" /wait /b "%VENV_PYTHON%" "quicken_prices.py" --refuse-if-running --no-elevate <NUL >>"%LOG%" 2>&1
+start "" /wait /b "%VENV_PYTHON%" "quicken_prices.py" --refuse-if-running --no-elevate --no-pause <NUL >>"%LOG%" 2>&1
 set "EXIT_CODE=!ERRORLEVEL!"
 
 popd

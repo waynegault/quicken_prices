@@ -270,6 +270,16 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             "for UAC. Use for scheduled tasks, which cannot answer a prompt."
         ),
     )
+    parser.add_argument(
+        "--no-pause",
+        action="store_true",
+        help=(
+            "Exit without waiting for a keypress. Use for scheduled tasks: a "
+            "task has nobody to press Enter, and stdin redirected from NUL "
+            "still reports as a terminal on Windows, so the interactive check "
+            "cannot recognise one."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -305,7 +315,14 @@ def main(argv: list[str] | None = None) -> None:
     exit_prompt = "\n\t Press Enter to exit...\n\t"
     # A scheduled task has no terminal to answer a prompt, and input() would
     # raise straight into the handler that is meant to keep a console open.
-    should_pause_before_exit = sys.stdin is not None and sys.stdin.isatty()
+    # isatty() is not a reliable test on Windows: a task's stdin is usually NUL,
+    # and NUL is a character device, so isatty() reports True and the prompt is
+    # still printed (measured, and visible in run-unattended.log). It only
+    # returned because NUL reads as end-of-file; a console nobody types into
+    # would block the task forever. An unattended run therefore says so.
+    should_pause_before_exit = (
+        not args.no_pause and sys.stdin is not None and sys.stdin.isatty()
+    )
 
     try:
         _bootstrap_logging()

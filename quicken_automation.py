@@ -180,11 +180,17 @@ def run_as_admin() -> bool:
                     f"Project virtual environment not found: {interpreter}"
                 )
             logging.info("Attempting to re-run with administrative privileges...")
+            # Forward this process's own arguments. Re-launching with only the
+            # script path dropped --refuse-if-running, so the elevated copy ran
+            # without the guard and could drive a Quicken window the caller had
+            # asked it to leave alone.
+            arguments = subprocess.list2cmdline(sys.argv[1:])
+            parameters = f'"{script_path}"' + (f" {arguments}" if arguments else "")
             return_code = ctypes.windll.shell32.ShellExecuteW(
                 None,
                 "runas",
                 str(interpreter),
-                f"\"{script_path}\"",
+                parameters,
                 str(Path(script_path).parent),
                 1,
             )

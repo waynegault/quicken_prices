@@ -340,6 +340,48 @@ class QuickenAutomationTests(unittest.TestCase):
         self.assertEqual(launch[2], str(Path(__file__)))
         self.assertIn("Successfully launched elevated process", "\n".join(captured.output))
 
+    def test_run_as_admin_forwards_this_process_arguments(self):
+        # Dropping them let the elevated copy run without --refuse-if-running,
+        # so it could drive a Quicken window the caller had excluded.
+        script = r"C:\checkout\quicken_prices.py"
+        with (
+            mock.patch.object(quicken_automation, "is_elevated", return_value=False),
+            mock.patch.object(
+                quicken_automation, "project_python", return_value=Path(__file__)
+            ),
+            mock.patch.object(
+                quicken_automation.sys,
+                "argv",
+                [script, "--refuse-if-running", "--no-pause"],
+            ),
+            mock.patch.object(quicken_automation.ctypes, "windll") as windll,
+            self.assertLogs(level="INFO"),
+        ):
+            windll.shell32.ShellExecuteW.return_value = 42
+            self.assertTrue(quicken_automation.run_as_admin())
+
+        parameters = windll.shell32.ShellExecuteW.call_args.args[3]
+        self.assertEqual(
+            parameters, f'"{script}" --refuse-if-running --no-pause'
+        )
+
+    def test_run_as_admin_passes_only_the_script_when_there_are_no_arguments(self):
+        script = r"C:\checkout\quicken_prices.py"
+        with (
+            mock.patch.object(quicken_automation, "is_elevated", return_value=False),
+            mock.patch.object(
+                quicken_automation, "project_python", return_value=Path(__file__)
+            ),
+            mock.patch.object(quicken_automation.sys, "argv", [script]),
+            mock.patch.object(quicken_automation.ctypes, "windll") as windll,
+            self.assertLogs(level="INFO"),
+        ):
+            windll.shell32.ShellExecuteW.return_value = 42
+            self.assertTrue(quicken_automation.run_as_admin())
+
+        parameters = windll.shell32.ShellExecuteW.call_args.args[3]
+        self.assertEqual(parameters, f'"{script}"')
+
     def test_run_as_admin_reports_a_refused_elevation_and_continues(self):
         with (
             mock.patch.object(quicken_automation, "is_elevated", return_value=False),

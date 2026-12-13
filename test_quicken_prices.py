@@ -259,10 +259,10 @@ class UnattendedRunTests(unittest.TestCase):
             mock.patch.object(qp, "quicken_import", side_effect=fake_import),
             mock.patch.object(qp, "last_import_count", return_value=1080),
             mock.patch.object(qp, "record_run"),
-            mock.patch.object(qp, "pause_before_exit"),
+            mock.patch.object(qp, "pause_before_exit") as pause,
         ):
             qp.main(argv)
-        return admin, import_calls
+        return admin, import_calls, pause
 
     def test_refuse_if_running_exits_three_without_importing(self):
         window = mock.Mock()
@@ -272,11 +272,13 @@ class UnattendedRunTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, qp.EXIT_QUICKEN_ALREADY_RUNNING)
 
     def test_refuse_if_running_proceeds_when_quicken_is_closed(self):
-        _admin, import_calls = self._run_main(["--refuse-if-running"], windows=[])
+        _admin, import_calls, _pause = self._run_main(
+            ["--refuse-if-running"], windows=[]
+        )
         self.assertEqual(import_calls, [True])
 
     def test_no_elevate_skips_the_uac_prompt_and_the_elevation_gate(self):
-        admin, import_calls = self._run_main(["--no-elevate"])
+        admin, import_calls, _pause = self._run_main(["--no-elevate"])
         admin.assert_not_called()
         self.assertEqual(import_calls, [False])
 
@@ -284,6 +286,38 @@ class UnattendedRunTests(unittest.TestCase):
         args = qp.parse_arguments([])
         self.assertFalse(args.refuse_if_running)
         self.assertFalse(args.no_elevate)
+        self.assertFalse(args.no_pause)
+
+    def test_no_pause_skips_the_exit_prompt_even_when_stdin_is_a_terminal(self):
+        # The shipped launcher redirects stdin from NUL, which is a character
+        # device: isatty() still reports True, so the interactive check alone
+        # printed the prompt on every unattended run. --no-pause is the flag
+        # that actually guarantees no read.
+        terminal = mock.Mock()
+        terminal.isatty.return_value = True
+
+        with mock.patch.object(qp.sys, "stdin", terminal):
+            _admin, _import_calls, pause = self._run_main(["--no-pause"])
+
+        pause.assert_not_called()
+
+    def test_the_exit_prompt_is_kept_for_an_interactive_run(self):
+        terminal = mock.Mock()
+        terminal.isatty.return_value = True
+
+        with mock.patch.object(qp.sys, "stdin", terminal):
+            _admin, _import_calls, pause = self._run_main([])
+
+        pause.assert_called_once()
+
+    def test_the_exit_prompt_is_skipped_without_a_terminal(self):
+        not_a_terminal = mock.Mock()
+        not_a_terminal.isatty.return_value = False
+
+        with mock.patch.object(qp.sys, "stdin", not_a_terminal):
+            _admin, _import_calls, pause = self._run_main([])
+
+        pause.assert_not_called()
 
     def test_record_run_writes_a_header_once_and_one_row_per_run(self):
         with tempfile.TemporaryDirectory() as temp_dir:
