@@ -238,6 +238,46 @@ class MarketDataTests(unittest.TestCase):
         )
         self.assertNotIn(today, persisted["Date"].tolist())
 
+    def test_fx_fill_covers_the_days_between_the_cache_and_today_s_quote(self):
+        # A weekday run whose provider has no bar for today yet: the cache ends
+        # earlier, the quote supplies today, and the fill has to carry the rate
+        # across the days in between. Filling before the quote was appended left
+        # a hole of exactly those days, so the FX series stopped being a
+        # complete calendar series whenever it mattered.
+        ticker = "USDGBP=X"
+        today = pd.Timestamp.now(tz="UTC").normalize()
+        cached = pd.DataFrame(
+            [
+                {
+                    "Ticker": ticker,
+                    "Old Price": 0.7,
+                    "Date": today - pd.Timedelta(days=5),
+                }
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as cache_dir:
+            storage.save_cache(ticker, cached, cache_dir)
+            with mock.patch.object(
+                market_data, "download_data", return_value=pd.DataFrame()
+            ):
+                result = market_data.fetch_ticker_data(
+                    ticker,
+                    today - pd.Timedelta(days=3),
+                    today,
+                    0.8,
+                    cache_dir,
+                )
+
+        self.assertEqual(
+            result["Date"].tolist(),
+            [today - pd.Timedelta(days=offset) for offset in (4, 3, 2, 1, 0)],
+        )
+        # Carried rates, then the day the quote belongs to.
+        self.assertEqual(
+            result["Old Price"].tolist(), [0.7, 0.7, 0.7, 0.7, 0.8]
+        )
+
     def test_fetch_historical_data_propagates_ticker_failures(self):
         ticker_info = TickerMetadata(
             ticker="TEST",

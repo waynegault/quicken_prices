@@ -170,7 +170,10 @@ as potentially sensitive when sharing the repository.
   the old one is discarded and refetched instead of being merged with corrected
   rows.
 - Cache results are limited to the requested date range. FX data retains one
-  prior rate as conversion context.
+  prior rate as conversion context, and is forward-filled across every calendar
+  day up to the newest rate it holds — including today's quote, which is what
+  keeps a weekend or a provider holiday from showing up as a hole in the series
+  that `data.csv` carries.
 - FX conversion looks the rate up as `<CURRENCY><HOME>=X` — home-currency units
   per unit of the foreign currency — matched to the price date or the closest
   earlier rate. A same-day rate is preferred and a future rate is never used. A

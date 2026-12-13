@@ -601,7 +601,8 @@ def fetch_ticker_data(
     """
     Fetch historical data (daily) for a ticker using local cache + yfinance,
     only calling yfinance for missing date ranges.
-    Forward-fills missing dates if this is a CURRENCY ticker.
+    Forward-fills missing dates if this is a CURRENCY ticker, after the current
+    quote has been added, so the fill also covers the days before it.
     """
 
     start_date = _normalize_utc_day(start_date, "start_date")
@@ -622,10 +623,15 @@ def fetch_ticker_data(
         logging.warning(f"{ticker}: No price data available after cache and download checks.")
         return combined_data
 
-    combined_data = _forward_fill_fx_data(ticker, combined_data)
+    # Append the quote before filling, not after: the fill carries the last
+    # known rate across any calendar days the provider has no bar for, and the
+    # quote is one of those rows. Filling first left a hole of exactly the days
+    # between the cache's last bar and today, so the FX series was complete
+    # except where it had just been refreshed.
     combined_data = _append_current_price(
         ticker, combined_data, current_price, end_date
     )
+    combined_data = _forward_fill_fx_data(ticker, combined_data)
     combined_data = _select_requested_data(
         ticker, combined_data, start_date, end_date
     )
