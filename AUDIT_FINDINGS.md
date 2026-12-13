@@ -181,10 +181,26 @@ all technical debt has been eliminated.
   The gate can be skipped safely because every GUI step is a window message
   rather than a synthetic keypress, so the script only has to share Quicken's
   integrity level — which it does when it launches Quicken itself, and
-  `--refuse-if-running` is what guarantees it always does. The exit prompt is
-  skipped when `stdin` is not a terminal. Tests cover the exit code, the
-  elevation gate being both kept and skipped, and the argument defaults; the
-  interactive paths are unchanged.
+  `--refuse-if-running` is what guarantees it always does. Tests cover the exit
+  code, the elevation gate being both kept and skipped, and the argument
+  defaults; the interactive paths are unchanged.
+- **The exit prompt was not actually skipped for an unattended run.** The guard
+  was `stdin.isatty()`, on the assumption that a task's `stdin` is not a
+  terminal. It is: a scheduled task's `stdin` is `NUL`, `NUL` is a *character
+  device*, and `isatty()` therefore reports `True` — measured here, and visible
+  in `run-unattended.log`, where every unattended run printed
+  `Press Enter to exit...`. Those runs only continued because `NUL` reads as
+  end-of-file; a console nobody types into would have blocked the task, which is
+  exactly the outage the unattended launcher exists to prevent. `--no-pause`
+  now states it, and `quicken_prices_unattended.bat` passes it; the prompt is
+  still offered to an interactive run. (`b308027`)
+- **The UAC re-launch dropped the caller's flags.** `run_as_admin` relaunched
+  the script as `"<script>"` and nothing else, so an elevated copy ran without
+  `--refuse-if-running` and could drive a Quicken window the caller had asked it
+  to leave alone — the guard disappeared at exactly the step it was written for.
+  The re-launch now forwards `sys.argv[1:]`, quoted with
+  `subprocess.list2cmdline`, and two tests pin both the forward and the
+  no-argument case. (`b308027`)
 - **A run left no record.** `record_run` appends `timestamp, prices_imported,
   csv_rows` to `run_history.csv`, and `prices_imported` is parsed from the
   message Quicken itself prints (`Successfully imported N price(s).`). That
@@ -328,3 +344,22 @@ all technical debt has been eliminated.
   19/10, and a second run reads it back with no discard warning. The cache that
   the old rule wrote is discarded on the next run, so that run refetches every
   ticker.
+- Quicken driven by command ids and a foreground race removed — `5a7e30d`,
+  `3e93ea5`; the menu/command ids were read from the live menu with
+  `GetMenuItemID` rather than guessed, the path field is set with `WM_SETTEXT`
+  and read back with `WM_GETTEXT` (which a foreign process's control answers,
+  unlike `GetWindowTextW`), and the foreground is taken after a
+  minimise/restore pair and verified with `GetForegroundWindow`.
+- Unattended operation and a launcher that cannot hang — `1a0e46e`,
+  `b9b164c`; 105 tests passed under both runners, Ruff and compileall clean.
+  `--refuse-if-running` and `--no-elevate` carry the contract, `record_run`
+  writes the canary series, and the unattended launcher returns an exit code
+  instead of pausing. The delayed-expansion finding in that launcher is real:
+  a `start /wait /b` with redirected stdout left `%ERRORLEVEL%` blank, which
+  the log from 2026-12-10T18:19Z still shows.
+- The exit prompt and the UAC re-launch — `b308027`; 110 tests passed under
+  both runners, Ruff and compileall clean. `--no-pause` replaces an `isatty()`
+  guard that never fired (NUL is a character device, so it reports as a
+  terminal), and the re-launch now carries the caller's flags. This batch was
+  an inspection pass with the suite green throughout: the two defects it found
+  were both in unattended-mode plumbing that no test had exercised end to end.
